@@ -549,7 +549,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 
   function norm(s) { return String(s == null ? '' : s).replace(/[\s ​]+/g, '').toLowerCase(); }
   function clean(s) { return String(s == null ? '' : s).replace(/[ ​]/g, ' ').trim(); }
-  function isReal(s) { const t = clean(s); return t !== '' && !PLACEHOLDERS.has(t.toLowerCase()); }
+  function isReal(s) { const t = clean(s); return t !== '' && !PLACEHOLDERS.has(t.toLowerCase()) && !/^[x×ⅹ]+$/i.test(t); }   // xxx = '그날 문의 없음'
   function pad(n) { return String(n).padStart(2, '0'); }
   function ymd(y, m, d) { return `${y}-${pad(m)}-${pad(d)}`; }
   function parseYmd(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
@@ -883,6 +883,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     if (m) return { y: +m[1], m: +m[2], d: +m[3] };
     m = t.match(/^(\d{1,2})\s*월\s*(\d{1,2})\s*일?/);
     if (m) return { m: +m[1], d: +m[2] };
+    m = t.match(/^(\d{1,2})\s*[./-]\s*(\d{1,2})\s*\.?\s*(\(\s*[월화수목금토일]\s*\)|[월화수목금토일]요일)?$/);   // 11.11 · 11/11 · 11-11 · 11.11(수)
+    if (m) return { m: +m[1], d: +m[2] };
     return null;
   }
   // 위에서 아래로 시간 순서라는 점을 이용해 연도 없는 날짜의 연도를 채움 (12월 → 1월이면 다음 해)
@@ -929,11 +931,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
         const rows = rawRows(XLSX, wb.Sheets[sn], 10);
         const ch = normChannel(sn.trim(), settings);
         const marks = [];
-        rows.forEach((r, i) => { if (i < 1) return; const c = cellYmd(XLSX, r[0]); if (c && validDate(c.y || 2000, c.m, c.d) && !(c.m === 2 && c.d === 29 && !c.y)) marks.push(Object.assign(c, { i })); else if (clean(r[0]) && i > 1) warnings.push(`${sn} ${i + 1}행: A열 "${clean(r[0]).slice(0, 12)}"를 날짜로 못 읽음 (이 줄부터 앞 날짜로 셈)`); });
+        const stops = [];   // A열에 날짜가 아닌 글이 있으면 그 아래는 앞 날짜로 세지 않음 (다른 날에 잘못 더하지 않게)
+        rows.forEach((r, i) => { if (i < 1) return; const c = cellYmd(XLSX, r[0]); if (c && validDate(c.y || 2000, c.m, c.d) && !(c.m === 2 && c.d === 29 && !c.y)) marks.push(Object.assign(c, { i })); else if (clean(r[0]) && i > 1) { stops.push(i); warnings.push(`${sn} ${i + 1}행: A열 "${clean(r[0]).slice(0, 12)}"를 날짜로 못 읽음 → 그 아래 줄은 안 셈 (날짜를 "11월 14일"처럼 적어주세요)`); } });
         fillYears(marks, today);
         marks.forEach((x, k) => { if (k && ymd(x.y, x.m, x.d) < ymd(marks[k - 1].y, marks[k - 1].m, marks[k - 1].d)) warnings.push(`${sn} ${x.i + 1}행: 날짜가 위 줄보다 앞서요 (${x.m}/${x.d}) — 순서를 확인해주세요`); });
         for (let k = 0; k < marks.length; k++) {
-          const date = ymd(marks[k].y, marks[k].m, marks[k].d), end = k + 1 < marks.length ? marks[k + 1].i : rows.length;
+          const date = ymd(marks[k].y, marks[k].m, marks[k].d), nx = k + 1 < marks.length ? marks[k + 1].i : rows.length, st = stops.find(i => i > marks[k].i && i < nx), end = st !== undefined ? st : nx;
           if (date > today) { warnings.push(`${sn}: ${date}는 오늘보다 뒤라서 제외`); continue; }
           for (let i = marks[k].i; i < end; i++) {
             const r = rows[i]; if (!isReal(r[1]) && !isReal(r[2])) continue;
@@ -941,10 +944,35 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
             const all = notes.join(' | ');
             // 예약: 마지막으로 '예약+'/'취소'가 나온 메모 기준
             let resv = false; for (const n of notes) { if (/예약\s*(\+|o\b|O\b|완료)/.test(n)) resv = true; if (/취소/.test(n)) resv = false; }
-            const costNote = notes.find(n => /비용\s*안내(?!\s*x)/i.test(n));
-            push(date, { channel: ch, cells: costNote ? partCells(costNote, settings) : [], resv, cost: !!costNote, note: DATE_ASK.test(all) ? '상담날짜문의' : '' });
+            const ci = notes.findIndex(n => /비용\s*안내(?!\s*x)/i.test(n)), costNote = ci >= 0 ? notes[ci] : null;
+            // "팔+복부"와 "비용안내+"가 옆 칸으로 나뉘어 적힌 경우: 앞 칸까지 이어서 부위를 읽음
+            let cells = costNote ? partCells(costNote, settings) : [];
+            if (costNote && !cells.length && ci > 0) cells = partCells(notes[ci - 1] + ' ' + costNote, settings);
+            push(date, { channel: ch, cells, resv, cost: !!costNote, note: DATE_ASK.test(all) ? '상담날짜문의' : '' });
           }
         }
+      }
+      // 인쇄 시트(그날 출력용, 최근 며칠치만 있음)로 대조: 같은 날·같은 채널 건수가 각 시트와 같은지
+      const pn = wb.SheetNames.find(n => norm(n).startsWith('인쇄'));
+      if (pn) {
+        const rows = rawRows(XLSX, wb.Sheets[pn], 10), marks = []; let ch = null, cur = null;
+        const pc = {};
+        rows.forEach((r, i) => {
+          const a = clean(r[0]);
+          if (PLATFORM_SHEETS.includes(a)) { ch = normChannel(a, settings); cur = null; return; }
+          const c = cellYmd(XLSX, r[0]);
+          if (c && validDate(c.y || 2000, c.m, c.d)) { cur = Object.assign(c, { i }); marks.push(cur); }
+          if (ch && cur && (isReal(r[1]) || isReal(r[2]))) (cur.cnt = cur.cnt || {})[ch] = (cur.cnt[ch] || 0) + 1;
+        });
+        // 인쇄 시트의 날짜는 채널마다 다시 시작해서 순서가 섞임 → 연도는 오늘 기준으로 (오늘보다 뒤면 작년)
+        const ty = +today.slice(0, 4);
+        for (const m of marks) { const y = m.y || (ymd(ty, m.m, m.d) > today ? ty - 1 : ty); const d = ymd(y, m.m, m.d); for (const [c, n] of Object.entries(m.cnt || {})) { (pc[d] = pc[d] || {})[c] = ((pc[d] || {})[c] || 0) + n; } }
+        const diffs = [], dates = Object.keys(pc).sort();
+        for (const d of dates) for (const c of new Set(Object.keys(pc[d]))) {
+          const sec = (days[d] || []).filter(q => q.channel === c).length;
+          if (sec !== pc[d][c]) diffs.push(`${+d.slice(5, 7)}/${+d.slice(8)} ${c}: 인쇄 ${pc[d][c]}건 / ${c} 시트 ${sec}건`);
+        }
+        var printCheck = { sheet: pn, dates, diffs };
       }
     } else if (isCallWorkbook(XLSX, wb)) {
       kind = 'call';
@@ -962,7 +990,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
             if (!validDate(y, c.m, c.d)) { warnings.push(`${sn} ${i + 1}행: 날짜 "${clean(r[0])}"가 올바르지 않음`); date = null; return; }
             date = ymd(y, c.m, c.d);
             if (c.m !== smo) warnings.push(`${sn} ${i + 1}행: ${c.m}/${c.d} 날짜가 ${smo}월 시트에 있어요`);
-          } else if (clean(r[0])) { warnings.push(`${sn} ${i + 1}행: A열 "${clean(r[0]).slice(0, 12)}"를 날짜로 못 읽음`); }
+          } else if (clean(r[0])) { warnings.push(`${sn} ${i + 1}행: A열 "${clean(r[0]).slice(0, 12)}"를 날짜로 못 읽음 → 그 아래 줄은 안 셈 (날짜를 "11월 14일"처럼 적어주세요)`); date = null; }
           const bl = clean(r[1]); let lab = bl.match(/^(전화|플친|카톡)\s*\d*$/);
           if (!lab && /^(전[화하]|[플필풀][친찬칭]|카톡)\s*\d*$/.test(bl)) { lab = [bl, bl[0] === '전' ? '전화' : '플친']; warnings.push(`${sn} ${i + 1}행: B열 "${bl}" → "${lab[1]}"로 셈 (오타로 보임)`); }
           if (!lab) { if (bl && date) warnings.push(`${sn} ${i + 1}행: B열 "${bl.slice(0, 10)}" — 전화/플친이 아니라서 안 셈`); return; }
@@ -974,7 +1002,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
         });
       }
     } else return { errors: ['국내 원본 DB 형식이 아님'], warnings };
-    return { kind, days, first, last, warnings };
+    return { kind, days, first, last, warnings, printCheck: typeof printCheck === 'undefined' ? null : printCheck };
   }
 
   /* ---------- 일본어권 Daily DB: 하루 한 파일, 채널별 시트(LINE·강남언니·인스타·카톡…) ---------- */
@@ -1907,10 +1935,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 (function () {
   'use strict';
   const { REGIONS } = IW;
-  const APP_VERSION = '2611111300';
+  const APP_VERSION = '2611301300';
   const LOGO_SVG = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\"> <defs> <linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#D8323F\"/><stop offset=\".55\" stop-color=\"#BE1E2D\"/><stop offset=\"1\" stop-color=\"#8E1622\"/></linearGradient> <linearGradient id=\"area\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".34\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0\"/></linearGradient> <radialGradient id=\"sheen\" cx=\".25\" cy=\"0\" r=\".9\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".22\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0\"/></radialGradient> <radialGradient id=\"glow\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".55\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0\"/></radialGradient> <linearGradient id=\"fx\" x1=\"0\" x2=\"1\"><stop offset=\".55\" stop-color=\"#fff\"/><stop offset=\".83\" stop-color=\"#000\"/></linearGradient><mask id=\"fade\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"512\" height=\"512\"><rect width=\"512\" height=\"512\" fill=\"url(#fx)\"/></mask> <clipPath id=\"c\"><rect width=\"512\" height=\"512\" rx=\"112\"/></clipPath> </defs> <g clip-path=\"url(#c)\"> <rect width=\"512\" height=\"512\" fill=\"url(#bg)\"/> <rect width=\"512\" height=\"512\" fill=\"url(#sheen)\"/> <g stroke=\"#fff\" stroke-opacity=\".09\" stroke-width=\"2\"><line x1=\"0\" y1=\"176\" x2=\"512\" y2=\"176\"/><line x1=\"0\" y1=\"272\" x2=\"512\" y2=\"272\"/><line x1=\"0\" y1=\"368\" x2=\"512\" y2=\"368\"/></g> <path d=\"M-20,368 C60,368 94,262 170,262 S276,378 342,330 S408,178 422,128 L422,532 L-20,532 Z\" fill=\"url(#area)\" mask=\"url(#fade)\"/> <path d=\"M-20,368 C60,368 94,262 170,262 S276,378 342,330 S408,178 422,128\" fill=\"none\" stroke=\"#fff\" stroke-width=\"34\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/> <circle cx=\"422\" cy=\"128\" r=\"64\" fill=\"url(#glow)\"/> <circle cx=\"422\" cy=\"128\" r=\"28\" fill=\"#fff\"/> <circle cx=\"422\" cy=\"128\" r=\"11\" fill=\"#BE1E2D\"/> </g></svg>";
   // 앱이 새 버전으로 바뀌면 전체 화면으로 보여줄 변경 내용 (버전마다 고쳐 쓰기)
-  const WHATS_NEW = ['일본어권 통계 시작: 일본어권 DB 폴더를 연결하면 매일 자동 반영 (엑셀 올리기도 가능)', '국내권: 명부·전화플친 원본 DB 연결 → 주간 통합 파일이 나오기 전 이번 주 숫자도 매일 반영', '어디서·어떤 부위가 많았는지 순위와 전략 (대시보드)'];
+  const WHATS_NEW = ['국내권: 명부나 전화·플친 중 하나를 못 읽어도 이미 들어간 숫자는 지우지 않고, 있는 파일 숫자만이라도 넣어요', '국내권: 이름 칸의 "xxx"(그날 문의 없음)는 문의로 세지 않아요', '새 버전·새 데이터는 팝업 없이 자동으로 적용돼요 (화면을 안 만지고 있을 때)', '경고(!)·오류 표시 정리: 애매한 건 미정(부위미상·기타경로)으로 넣고, 저장 안 한 파일은 접힌 "처리 내역"에만 남겨요', '국내권: 명부나 전화·플친 중 하나만 저장돼도 그날 숫자를 먼저 보여줘요 (다른 파일이 저장되면 자동으로 다시 계산)', '일본어권 통계 시작: 일본어권 DB 폴더를 연결하면 매일 자동 반영 (엑셀 올리기도 가능)', '국내권: 명부·전화플친 원본 DB 연결 → 주간 통합 파일이 나오기 전 이번 주 숫자도 매일 반영', '어디서·어떤 부위가 많았는지 순위와 전략 (대시보드)'];
   const $ = s => document.querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const todayStr = () => IW.fmtDate(new Date());
@@ -2118,7 +2146,28 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       }
     } catch (e) { }
   }
+  // 새 버전·새 데이터는 팝업 없이 조용히 적용: 화면을 안 만지고 있을 때(20초) 또는 다른 창을 보고 있을 때
+  let _lastInput = Date.now(), _silentBusy = false;
+  ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(ev => document.addEventListener(ev, () => { _lastInput = Date.now(); }, { passive: true, capture: true }));
+  function quietNow() {
+    if (S.sync && S.sync.running) return false;
+    if (S.queue && S.queue.some(x => x.status === 'wait' || x.status === 'busy')) return false;   // 직접 올린 파일이 저장 대기 중이면 기다림
+    if (document.getElementById('updDone') || document.querySelector('.overlay.show')) return false;
+    const a = document.activeElement; if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox') return false;
+    return document.hidden || Date.now() - _lastInput > 20000;
+  }
+  async function applySilently() {
+    if (_silentBusy || !quietNow()) return;
+    if (S.newApp && S.newApp.waiting) { _silentBusy = true; try { localStorage.setItem('iw_upd_quiet', '1'); } catch (e) { } S.updRequested = true; S.newApp.waiting.postMessage('SKIP_WAITING'); setTimeout(() => location.reload(), 4000); return; }
+    if (S.newData) { _silentBusy = true; try { await loadCloudView(); S.newData = null; } catch (e) { } _silentBusy = false; }
+  }
+  setInterval(applySilently, 10000);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) applySilently(); });
   function updateBanner() {
+    const old = document.getElementById('updBanner'); if (old) old.remove();
+    applySilently();
+  }
+  function updateBannerOld() {
     let el = document.getElementById('updBanner');
     const app = S.newApp, dat = S.newData;
     if (!app && !dat) { if (el) el.remove(); return; }
@@ -2326,7 +2375,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
   function checkAppUpdated() {
     let seen = null, pend = null; try { seen = localStorage.getItem('iw_seen_ver'); pend = localStorage.getItem('iw_upd_pending'); localStorage.setItem('iw_seen_ver', APP_VERSION); localStorage.removeItem('iw_upd_pending'); } catch (e) { }
-    if ((seen && seen !== APP_VERSION) || (pend && seen !== APP_VERSION)) showUpdated({ title: '업데이트 완료', sub: `새 버전 ${APP_VERSION} · 로그인과 데이터는 그대로예요`, items: WHATS_NEW });
+    let quiet = null; try { quiet = localStorage.getItem('iw_upd_quiet'); localStorage.removeItem('iw_upd_quiet'); } catch (e) { }
+    if ((seen && seen !== APP_VERSION) || (pend && seen !== APP_VERSION) || quiet) toast(`새 버전 ${APP_VERSION}으로 자동 업데이트됐어요`, 3000);   // 팝업 없이 짧은 알림만
   }
   function cloudLine() {
     if (!IWCloud.enabled()) return '';
@@ -2367,9 +2417,11 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function regionLegend() { return `<div class="legend rleg">${Object.entries(REGIONS).map(([r, v]) => `<span><i style="background:var(--${r})"></i>${v.label}</span>`).join('')}</div>`; }
   function regionLabel(r) { return r === 'all' ? '전체 권역' : REGIONS[r].label; }
   function periodName(t) { return t === 'week' ? '주' : t === 'month' ? '달' : '해'; }
-  function workdays(start, end) { // 일요일 제외, 오늘까지
+  // 쉬는 날: 국내·영어권은 일요일, 일본어권은 토·일 (직원 휴무). 쉬는 날에 문의가 적혀 있으면 그대로 저장·집계함
+  const offDay = (d, region) => { const w = IW.dow(d); return w === 0 || (region === 'jp' && w === 6); };
+  function workdays(start, end, region) { // 쉬는 날 제외, 오늘까지
     let n = 0, d = start; const lim = end < todayStr() ? end : todayStr();
-    while (d <= lim) { if (IW.dow(d) !== 0) n++; d = IW.addDays(d, 1); }
+    while (d <= lim) { if (!offDay(d, region || S.region)) n++; d = IW.addDays(d, 1); }
     return n;
   }
   function rate(n, base) { return base ? (n / base * 100).toFixed(1) : null; }
@@ -2559,7 +2611,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const chs = sorted(cur.channels).filter(x => x[1] > 0), pts = sorted(cur.parts).filter(x => x[0] !== '부위미상');
     const moves = IW.partMoves(cur, prev, st), weak = moves.down;
     S._cv = convAgg(S.region, p.start, p.end);
-    const wd = workdays(p.start, p.end);
+    const wd = workdays(p.start, p.end, S.region);
     const npPct = cur.total ? Math.round(cur.noPart / cur.total * 100) : 0;
     // 예약·비용 칸을 한 번도 쓰지 않은 권역(지금 영어권)은 '0%'가 아니라 지표 자체를 숨김
     const uses = usedFields(S.region);
@@ -2635,7 +2687,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       const y = +p.start.slice(0, 4);
       for (let m = 1; m <= 12; m++) { const s = IW.ymd(y, m, 1), e = IW.ymd(y, m, new Date(y, m, 0).getDate()); const a = IW.aggregate(S.records, S.region, s, e); dItems.push({ x: m + '월', v: a.days ? a.total : null, tip: tipA(`${y}년 ${m}월`, [a.days ? `문의 ${a.total}건 (${a.days}일 입력)` : '데이터 없음', uses.resv && a.resvDays && a.resvBase ? `예약 ${a.resv}건 · ${pct1(a.resv, a.resvBase)}%` : '']) }); }
     } else {
-      let d = p.start; while (d <= p.end) { const w = IW.dow(d); if (w !== 0) { const has = d in cur.byDate, r = S.region === 'all' ? null : S.records[`${d}|${S.region}`];
+      let d = p.start; while (d <= p.end) { const w = IW.dow(d); if (!offDay(d, S.region) || d in cur.byDate) { const has = d in cur.byDate, r = S.region === 'all' ? null : S.records[`${d}|${S.region}`];
         const segs = S.region === 'all' && has ? Object.keys(REGIONS).map(rg => { const rr = S.records[`${d}|${rg}`]; return { v: rr && !(rr.empty && !rr.savedAsZero) ? rr.total : 0, color: `var(--${rg})` }; }) : null;
         dItems.push({ x: p.type === 'week' ? [DOW[w], String(+d.slice(8))] : String(+d.slice(8)), v: has ? cur.byDate[d] : null, hi: d === todayStr(), segs,
           tip: tipA(`${+d.slice(5, 7)}/${+d.slice(8)} (${DOW[w]})`, [has ? `문의 ${cur.byDate[d]}건` : d > todayStr() ? '아직 지나지 않은 날' : '미입력 (공휴일이면 정상)', r && r.hasResv && uses.resv ? `예약 ${r.resv}건` : '', r && r.hasNotes && uses.cost ? `비용 문의 ${r.cost}건` : '']) }); }
@@ -2665,7 +2717,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 
     const regionRow = S.region === 'all' ? `<div class="row" style="margin-top:8px">${Object.keys(REGIONS).map(r => `<span class="tag ${r}">${REGIONS[r].label} ${cur.regions[r] || 0}건</span>`).join('')}</div>` : '';
     const recsInPeriod = Object.values(S.records).filter(r => r.date >= p.start && r.date <= p.end && (S.region === 'all' || r.region === S.region));
-    const warnRecs = recsInPeriod.filter(r => (r.warnings || []).length);
+    const warnRecs = recsInPeriod.filter(r => realWarns(r).length);
     const cmpName = `이전 ${periodName(p.type)}${cmp.partial ? ' 같은 기간' : ''}`;
 
     const kpis = [`<div class="card kpi"><div class="lab">총 문의<span>TOTAL</span></div><div class="num">${cur.total}<small>건</small></div><div class="sub">${cmpName} 대비 ${prev.days ? delta(cur.total, prev.total) : '<span class="flat">비교 데이터 없음</span>'}</div></div>`];
@@ -2684,7 +2736,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       ${oneClickBtn()}
     </div>
     ${futureWarn()}<div class="card summary">${sum}${regionRow}${S.region === 'en' && cur.total ? `<div class="muted small" style="margin-top:6px">ⓘ 영어권 DB에는 <b>신규 환자</b>만 기록돼요</div>` : ''}
-      ${ins.length ? `<ul class="ins">${ins.map(i => `<li><span class="ic ${i.ic}">${{ up: '▲', down: '▼', warn: '!', note: 'i', dot: '' }[i.ic] || ''}</span><span>${i.h}</span></li>`).join('')}</ul>` : ''}
+      ${ins.length ? `<ul class="ins">${ins.map(i => `<li><span class="ic ${i.ic}">${{ up: '▲', down: '▼', warn: '▼', note: 'i', dot: '' }[i.ic] || ''}</span><span>${i.h}</span></li>`).join('')}</ul>` : ''}
       ${cmp.partial && cur.total ? `<div class="muted small" style="margin-top:8px">ⓘ ${esc(cmp.note)}</div>` : ''}
       ${lastUpdLine()}
       ${cur.total ? `<div class="muted small" style="margin-top:6px">ⓘ 비율은 문의 ${MIN_N}건 이상일 때만 '가장 높다/낮다'로 판단해요. 그래프에 손가락을 대거나 마우스를 올리면 정확한 숫자가 나와요.</div>` : ''}</div>
@@ -2708,7 +2760,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       <div class="card"><h3>상승 부위 · 확대 포인트</h3>${upHtml(moves.up, cur, prev, p, cmp)}</div>
     </div>
     <div class="card" style="margin-top:16px"><h3>채널 × 부위</h3>${heatHtml(cur)}</div>
-    ${warnRecs.length ? `<div class="card" style="margin-top:16px"><h3>데이터 경고<span class="right tag warn">${warnRecs.length}일</span></h3>${warnRecs.sort((a, b) => a.date < b.date ? -1 : 1).map(r => `<details><summary>${r.date} · ${REGIONS[r.region].label} · 경고 ${r.warnings.length}개</summary><ul>${r.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>`).join('')}</div>` : ''}
+    ${warnRecs.length ? `<div class="card" style="margin-top:16px"><h3>데이터 경고<span class="right tag warn">${warnRecs.length}일</span></h3>${warnRecs.sort((a, b) => a.date < b.date ? -1 : 1).map(r => `<details><summary>${r.date} · ${REGIONS[r.region].label} · 확인 ${realWarns(r).length}개</summary><ul>${realWarns(r).map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>`).join('')}</div>` : ''}
     `;
     drawCharts();
     const gl2 = $('#goLog'); if (gl2) gl2.onclick = () => { S.view = 'settings'; document.querySelectorAll('.navbtn').forEach(x => x.classList.toggle('on', x.dataset.view === 'settings')); render(); setTimeout(() => { const e = $('#actCard'); if (e) e.scrollIntoView({ behavior: 'smooth' }); }, 100); };
@@ -3479,7 +3531,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const cmp = cur ? repCompare(cur.kpi, M) : null;
     return `<div class="card" style="margin-top:16px"><h3>월간 수술 리포트 <span class="muted small" style="font-weight:500">홍보팀</span>${pc ? '<button class="btn sm right" id="repUp">리포트 올리기</button><input type="file" id="repFile" accept=".html,.htm,text/html" multiple class="hide">' : ''}</h3>
       ${cur ? `<div class="row" style="gap:10px;flex-wrap:wrap"><button class="upd-go" data-rep="${cur.month}"><span>${+cur.month.slice(5)}월 리포트 보기</span></button><span class="small muted">${esc(cur.name)} · ${esc(fmtWhen(cur.savedAt))}</span></div>
-        ${cmp ? `<div class="repcmp">${cmp.map(c => `<span class="${c.ok ? 'ok' : 'no'}">${c.ok ? '✓' : '!'} ${esc(c.l)} 리포트 ${c.r} · 앱 ${c.x}</span>`).join('')}</div>${cmp.some(c => !c.ok) ? `<div class="warnbox" style="margin-top:8px">리포트와 앱 숫자가 달라요. 연결된 수술 DB가 리포트와 같은 버전인지, 휴진일 기준이 같은지 확인해주세요.</div>` : ''}` : M && M.partial ? `<div class="small muted" style="margin-top:6px">앱의 수술 DB가 이 달을 다 담고 있지 않아서(~${md(M.end)}) 숫자 대조는 건너뛰었어요.</div>` : ''}`
+        ${cmp ? `<div class="repcmp">${cmp.map(c => `<span class="${c.ok ? 'ok' : 'no'}">${c.ok ? '✓' : '≠'} ${esc(c.l)} 리포트 ${c.r} · 앱 ${c.x}</span>`).join('')}</div>${cmp.some(c => !c.ok) ? `<div class="warnbox" style="margin-top:8px">리포트와 앱 숫자가 달라요. 연결된 수술 DB가 리포트와 같은 버전인지, 휴진일 기준이 같은지 확인해주세요.</div>` : ''}` : M && M.partial ? `<div class="small muted" style="margin-top:6px">앱의 수술 DB가 이 달을 다 담고 있지 않아서(~${md(M.end)}) 숫자 대조는 건너뛰었어요.</div>` : ''}`
         : `<p class="small muted" style="margin:4px 0 8px">${month ? `${+month.slice(5)}월 리포트가 아직 없어요. ` : ''}${pc ? '팀장님이 만든 월간 리포트(HTML 파일)를 올리면 여기서 원장님 폰까지 같이 볼 수 있어요.' : 'PC에서 올리면 여기서 볼 수 있어요.'}</p>`}
       ${list.filter(x => x.month !== month).length ? `<div class="replist">${list.filter(x => x.month !== month).map(x => `<button class="btn sm ghost" data-rep="${x.month}">${x.month.slice(0, 4)}년 ${+x.month.slice(5)}월</button>`).join('')}</div>` : ''}
     </div>`;
@@ -3614,7 +3666,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const w = (D.warnings || []), n = (D.notes || []);
     return `<div class="card" style="margin-top:16px"><h3>데이터 검증${c.cells ? `<span class="right tag ${c.bad.length ? 'bad' : 'ok'}">${c.bad.length ? `다른 칸 ${c.bad.length}개` : `${nf(c.cells)}칸 모두 일치`}</span>` : ''}</h3>
       <div class="small">${c.cells ? `엑셀의 ${c.sheets.map(s => `${esc(s[0])} ${nf(s[1])}칸`).join(' · ')}을 앱 계산과 한 칸씩 비교했어요${c.baseMonth ? ` (월간통계·원장별통계는 엑셀 기준월 ${esc(c.baseMonth)})` : ''}.` : esc((c.skipped || []).join(' '))}</div>
-      ${w.length || n.length ? `<details style="margin-top:8px"><summary>검토 항목 ${w.length + n.length}개</summary><ul>${w.concat(n).map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : '<div class="small up" style="margin-top:6px">원본에 이상한 칸 없음</div>'}</div>`;
+      ${w.length || n.length ? `<details style="margin-top:8px"><summary>처리 내역 ${w.length + n.length}개</summary><ul>${w.concat(n).map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : '<div class="small up" style="margin-top:6px">원본에 이상한 칸 없음</div>'}</div>`;
   }
   function bindSurgery(p) {
     const af = $('#sgAddFile'); if (af) af.onclick = surgAddFiles;
@@ -3649,6 +3701,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     kr: { region: 'kr', label: '국내 주간 통합', file: true },
     krA: { region: 'kr', label: '국내 플랫폼 명부', file: true },
     krB: { region: 'kr', label: '국내 전화·플친', file: true },
+    krDir: { region: 'kr', label: '국내 원본 DB 폴더', file: false },
     jp: { region: 'jp', label: '일본어권 Daily DB', file: false }
   };
   const srcRegion = k => (SRC[k] || {}).region || k, srcLabel = k => (SRC[k] || {}).label || (REGIONS[k] || {}).label || k;
@@ -3678,7 +3731,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     render();
     toast(`${added}개 추가` + (skipped ? ` · 변경 없는 파일 ${skipped}개 건너뜀` : '') + (ignored ? ` · 엑셀 아닌 파일 ${ignored}개 무시` : ''), 4000);
     if (!added && !S.autoAfterAdd) {
-      modal(`<h3 style="margin:0 0 10px">파일이 대기열에 들어가지 않았어요</h3>
+      modal(`<h3 style="margin:0 0 10px">파일이 저장 대기에 들어가지 않았어요</h3>
         <div class="warnbox">${why.length ? `<ul style="margin:0;padding-left:18px">${why.slice(0, 20).map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : `받은 파일이 없어요 (${items.length}개). 파일 선택 창에서 파일을 고른 뒤 <b>열기</b>를 눌렀는지 확인해주세요.`}</div>
         <p class="muted small">이 창을 캡처해서 보내주면 원인을 바로 확인할 수 있어요.</p>
         <div class="row" style="justify-content:flex-end"><button class="btn primary" onclick="document.getElementById('overlay').classList.remove('show')">닫기</button></div>`);
@@ -3776,13 +3829,15 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function seenGet() { try { return JSON.parse(localStorage.getItem('iw_sync_seen') || '{}'); } catch (e) { return {}; } }
   function seenSet(o) { try { localStorage.setItem('iw_sync_seen', JSON.stringify(o)); } catch (e) { } }
   function syncOn() { return localGet('autosync') !== '0'; }
+  // 폴더 안의 다른 엑셀(수술 DB·자동 복구본·날짜 없는 파일 등)과 잠깐 읽기 실패는 조용히 넘어감
+  const QUIET_ERR = /문의 DB 형식이 아니에요|수술 DB 파일이에요|자동 복구본|파일 이름에서 날짜를 못 찾았어요|저장할 날짜가 없어요|읽지 못했어요|NAS에서|다음 확인 때 다시 시도/;
   async function autoSyncOnce(opts = {}) {
     if ((!syncOn() && !opts.force) || S.sync.running) return;
     if (S.source === 'cloud' || ENV.sandboxed || !IWStore.fsSupported() || IWStore.memoryOnly) return;
     const srcs = Object.entries(S.srcHandles).filter(([r, h]) => h);
     if (!srcs.length) return;
     if (IWStore.pending) { S.sync.needPerm = ['저장 폴더']; renderPill(); render(); return; }   // 다른 곳에 저장되지 않게
-    S.sync.running = true; S.sync.needPerm = []; S.walkErrors = [];
+    S.sync.running = true; S.sync.needPerm = []; S.walkErrors = []; S._scanAt = Date.now(); S.srcStat = S.srcStat || {};
     const seen = seenGet(), found = [], retry = [];
     const geoMig = localStorage.getItem('iw_geo_mig') !== '1', ctKnown = ctGet();
     let unchanged = 0;
@@ -3790,12 +3845,15 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       for (const [sk, h] of srcs) {
         const r = srcRegion(sk);
         let perm = 'denied'; try { perm = await h.queryPermission({ mode: 'read' }); } catch (e) { }
-        if (perm !== 'granted') { S.sync.needPerm.push(`${srcLabel(sk)} (${h.name})`); continue; }
+        if (perm !== 'granted') { srcStat(sk, false, '크롬 파일 접근 허용이 필요해요 (화면 위 "자동 업데이트 다시 켜기")'); S.sync.needPerm.push(`${srcLabel(sk)} (${h.name})`); continue; }
         const list = [];
-        try { if (h.kind === 'file') list.push({ handle: h, path: h.name }); else await walkHandle(h, h.name + '/', list, 0); }
-        catch (e) { S.walkErrors.push(`${srcLabel(sk)} ${h.name}: 읽기 실패 (${e.name}) — NAS 연결을 확인하세요`); continue; }
+        try { if (h.kind === 'file') list.push({ handle: h, path: h.name }); else if (sk === 'krDir') await walkHandle(h, h.name + '/', list, 4); else await walkHandle(h, h.name + '/', list, 0); }
+        catch (e) { srcStat(sk, false, `폴더/파일 읽기 실패 (${e.name}) — NAS 연결 확인`); S.walkErrors.push(`${srcLabel(sk)} ${h.name}: 읽기 실패 (${e.name}) — NAS 연결을 확인하세요`); continue; }
+        if (sk === 'krDir') S.krDirFiles = list.filter(it => /\.xls[xmb]?$/i.test(it.path) && !/(^|\/)~\$/.test(it.path));
+        let readFail = 0;
         for (const it of list) {
-          let f; try { f = await it.handle.getFile(); } catch (e) { retry.push(it.path); S.walkErrors.push(`${it.path}: 읽기 실패 (${e.name}) — 다음 확인 때 다시 시도`); continue; }
+          let f; try { f = await it.handle.getFile(); } catch (e) { readFail++; srcStat(sk, false, `${it.path} 못 읽음 (${e.name}) — 다음 확인 때 다시 시도`); retry.push(it.path); S.walkErrors.push(`${it.path}: 읽기 실패 (${e.name}) — 다음 확인 때 다시 시도`); continue; }
+          if (sk === 'krDir' && !/\.xls[xmb]?$/i.test(it.path)) continue;
           const sig = f.lastModified + ':' + f.size;
           const det = IW.detectDate(it.path);
           const ex = det.date ? S.records[`${det.date}|${r}`] : null;
@@ -3803,12 +3861,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
           const again = geoMig && r === 'en' && /\.xls[xm]?$/i.test(it.path) && det.date && (!ex || !ex.geo || !ctKnown[det.date]);
           if (!opts.all && !again && seen[it.path] === sig) { unchanged++; continue; }
           if (!opts.all && !again && ex && ex.source && ex.source.lastModified === f.lastModified && ex.source.size === f.size) { seen[it.path] = sig; unchanged++; continue; }
-          if (r === 'jp' && !det.date) { seen[it.path] = sig; continue; }   // 일본어권 폴더의 '복사본' 등 날짜 없는 파일은 조용히 건너뜀
+          if (r === 'jp' && !det.date) { seen[it.path] = sig; continue; }
+          if (det.date && det.date > todayStr()) continue;   // 다음 근무일 파일을 미리 만들어둔 것 → 그날이 되면 읽음 (안내 안 띄움)   // 일본어권 폴더의 '복사본' 등 날짜 없는 파일은 조용히 건너뜀
           found.push({ id: Math.random().toString(36).slice(2), file: f, path: it.path, srcKey: sk, region: r, regionGuess: h.kind === 'file' && sk === 'kr', date: det.date, dates: det.dates, rangeLabel: det.rangeLabel, dateWarn: det.warnings, status: 'wait', include: true, sig, auto: true });
         }
       }
+      for (const [sk] of srcs) if (!(S.srcStat[sk] && S.srcStat[sk].at === S._scanAt && !S.srcStat[sk].ok)) srcStat(sk, true, '');
       // 국내 원본 두 파일은 같은 날을 나눠 갖고 있어서 둘 중 하나만 바뀌어도 둘을 같이 읽어 하루치를 만듦
-      const krRaw = found.filter(x => x.srcKey === 'krA' || x.srcKey === 'krB');
+      const krRaw = found.filter(x => x.srcKey === 'krA' || x.srcKey === 'krB' || x.srcKey === 'krDir').sort((a, b) => b.file.lastModified - a.file.lastModified);
       if (krRaw.length) {
         const keep = found.filter(x => !krRaw.includes(x)); found.length = 0; found.push(...keep);
         found.push(Object.assign({}, krRaw[0], { id: Math.random().toString(36).slice(2), path: '국내 원본 DB', krPair: krRaw.map(x => ({ path: x.path, sig: x.sig, file: x.file, srcKey: x.srcKey })), date: null, dates: null, dateWarn: [] }));
@@ -3833,13 +3893,13 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
           if (!x.records.length && !(x.deletes || []).length) x.include = false;   // 바뀐 날 없음
         }
         for (const x of found) {
-          if (x.status === 'error') { x.include = false; issues.push({ path: x.path, msg: x.error }); continue; }
+          if (x.status === 'error') { x.include = false; if (x.krPair || /^kr/.test(x.srcKey || '')) srcStat(x.krPair ? (x.krPair[0].srcKey || 'krDir') : x.srcKey, false, x.error); if (!QUIET_ERR.test(x.error || '')) issues.push({ path: x.path, msg: x.error }); continue; }
           if (x.suspect) { x.include = false; issues.push({ path: x.path, msg: x.suspect }); continue; }
           if (x.check && x.check.bad.length) { x.include = false; issues.push({ path: x.path, msg: `홍보팀 표와 다른 칸 ${x.check.bad.reduce((n, b) => n + b.diffs.length, 0)}개 — 자동 저장을 멈췄어요. 데이터 입력에서 확인해주세요` }); }
         }
         const manual = S.queue.filter(q => !found.some(f => f.path === q.path));
         S.queue = found.filter(x => x.status === 'done' && x.include);
-        if (S.queue.length) { const r = await saveQueue({ auto: true, keepView: !opts.report }); saved = r.saved || []; }
+        if (S.queue.length) { const r = await saveQueue({ auto: true, keepView: !opts.report, silent: !opts.report }); saved = r.saved || []; }
         // 잠깐 읽기 실패(다른 PC에서 저장 중 등)는 다음에 다시 시도, 나머지는 처리 완료로 기록
         for (const x of found) { const tmp = x.status === 'error' && /읽지 못했어요|NAS에서|분석 중 오류/.test(x.error || ''); if (!tmp) { if (x.krPair) x.krPair.forEach(k => seen[k.path] = k.sig); else seen[x.path] = x.sig; } }
         // 확인이 필요한 것만 대기열에 남겨서 보여줌
@@ -3852,7 +3912,6 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       S.sync.last = new Date().toISOString();
       S.sync.issues = issues.concat(S._futureIssues || []); S._futureIssues = [];
       if (saved.length) { S.sync.lastSaved = { n: saved.length, at: S.sync.last }; if (!opts.report) toast(`⟳ 자동 업데이트: ${saved.length}일 반영${IWCloud.isEditor() ? ' · 폰에도 반영' : ''}`, 6000); }
-      else if (issues.length && !opts.report) toast(`⟳ 자동 업데이트: 검토 항목 ${issues.length}개 — 저장하지 않았어요`, 6000);
       if (opts.report) showReport({ saved, skipped: unchanged, saved_: saved });
       else { renderPill(); if (['home', 'input', 'report', 'calendar'].includes(S.view)) render(); }
     } finally { S.sync.running = false; }
@@ -3861,7 +3920,9 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     if (S.source === 'cloud' || !Object.values(S.srcHandles).some(Boolean)) return '';
     if (S.sync.needPerm.length) return `<div class="warnbox" style="margin-bottom:14px;border:2px solid var(--warn)"><b>자동 업데이트가 멈춰 있어요</b> · 크롬을 다시 열어서 파일 접근 허용이 필요해요: ${S.sync.needPerm.map(esc).join(', ')}
       <div style="margin-top:8px"><button class="btn primary sm" id="syncResume">자동 업데이트 다시 켜기</button> <span class="muted small">허용 창에서 "방문할 때마다 허용"을 고르면 다음부터 안 물어봐요</span></div></div>`;
-    if (S.sync.issues.length) return `<div class="badbox" style="margin-bottom:14px"><b>자동 업데이트 검토 항목 ${S.sync.issues.length}개</b> (이 파일들은 저장하지 않았어요)<ul style="margin:6px 0 0;padding-left:18px">${S.sync.issues.slice(0, 5).map(i => `<li><b>${esc(i.path.split('/').pop())}</b>: ${esc(i.msg)}</li>`).join('')}</ul>${S.view !== 'input' ? `<div style="margin-top:8px"><button class="btn sm" id="syncGoInput">데이터 입력에서 보기</button></div>` : ''}</div>`;
+    const ks = krStatusHtml(true);
+    if (S.sync.issues.length && S.view === 'input') return `<details class="small muted" style="margin-bottom:14px"><summary>처리 내역 · 이번 확인에서 저장하지 않은 파일 ${S.sync.issues.length}개 (눌러서 이유 보기)</summary><ul style="margin:6px 0 0;padding-left:18px">${S.sync.issues.slice(0, 8).map(i => `<li><b>${esc(i.path.split('/').pop())}</b>: ${esc(i.msg)}</li>`).join('')}</ul></details>`;
+    if (ks) return S.view === 'input' ? '' : ks;
     return '';
   }
   function syncLine() {
@@ -3870,10 +3931,13 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const t = d => new Date(d).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
     return `<div style="margin-top:6px">⟳ 자동 업데이트 켜짐${S.sync.last ? `<br><span class="muted">확인 ${t(S.sync.last)}${S.sync.lastSaved ? ` · 반영 ${t(S.sync.lastSaved.at)} (${S.sync.lastSaved.n}일)` : ''}</span>` : ''}</div>`;
   }
-  async function resumeSync() {
+  // 허용이 풀렸으면: 앱 아무 곳이나 처음 누를 때 크롬 허용 창을 바로 띄움 (크롬 규칙상 누르는 동작이 있어야 물어볼 수 있음)
+  let _resuming = false;
+  document.addEventListener('pointerdown', () => { if (_resuming || !S.sync || !S.sync.needPerm || !S.sync.needPerm.length || IWStore.pending) return; _resuming = true; resumeSync({ quiet: true }).finally(() => { _resuming = false; }); }, true);
+  async function resumeSync(o = {}) {
     for (const h of Object.values(S.srcHandles)) { if (!h) continue; try { if ((await h.queryPermission({ mode: 'read' })) !== 'granted') await h.requestPermission({ mode: 'read' }); } catch (e) { } }
     if (IWStore.pending) { try { await IWStore.connect(false); S.nasError = null; await reload(); } catch (e) { return showFsError(e, null, '저장 폴더 다시 연결 실패'); } }
-    S.sync.needPerm = []; await autoSyncOnce({ force: true, report: true });
+    S.sync.needPerm = []; await autoSyncOnce({ force: true, report: !o.quiet });
   }
 
   function progressOpen(title, sub) {
@@ -3893,15 +3957,15 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function reportText(rep) {
     const L = [`[Insight Wave 불러오기 결과 ${new Date().toLocaleString('ko-KR')}]`, `저장 ${rep.saved.length}일 · 변경 없음 ${rep.skipped || 0}개 · 오류 ${rep.errors.length}개`];
     if (rep.errors.length) { L.push('', '■ 오류'); rep.errors.forEach(e => L.push(`- ${e.path}: ${e.msg}`)); }
-    if (rep.warnDays.length) { L.push('', '■ 경고'); rep.warnDays.forEach(r => (r.warnings || []).filter(w => !w.startsWith('같은 연락처')).forEach(w => L.push(`- ${r.date} ${REGIONS[r.region].label}: ${w}`))); }
+    if (rep.warnDays.length) { L.push('', '■ 경고'); rep.warnDays.forEach(r => realWarns(r).forEach(w => L.push(`- ${r.date} ${REGIONS[r.region].label}: ${w}`))); }
     if (rep.skippedDays.length) { L.push('', '■ 저장 안 한 파일'); rep.skippedDays.forEach(x => L.push(`- ${x.path}: ${x.why}`)); }
     return L.join('\n');
   }
   function showReport(st) {
     const saved = st.saved || [];
-    const errors = S.queue.filter(x => x.status === 'error').map(x => ({ path: x.path, msg: x.error })).concat((S.walkErrors || []).map(w => ({ path: '폴더', msg: w })));
+    const errors = S.queue.filter(x => x.status === 'error' && !(x.auto && QUIET_ERR.test(x.error || ''))).map(x => ({ path: x.path, msg: x.error })).concat((S.walkErrors || []).map(w => ({ path: '폴더', msg: w })));
     const skippedDays = S.queue.filter(x => x.status === 'done' && !x.include).map(x => ({ path: x.path, why: (x.record && x.record.warnings[0]) || '선택 해제됨' }));
-    const warnDays = saved.filter(r => (r.warnings || []).some(w => !w.startsWith('같은 연락처')));
+    const warnDays = saved.filter(r => realWarns(r).length);
     const rep = { saved, skipped: st.skipped, errors, warnDays, skippedDays };
     const byR = {}; saved.forEach(r => byR[r.region] = (byR[r.region] || 0) + 1);
     const span = saved.length ? `${saved.map(r => r.date).sort()[0]} ~ ${saved.map(r => r.date).sort().pop()}` : '';
@@ -3914,12 +3978,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       ${IWCloud.enabled() && saved.length ? (S.lastPush && S.lastPush.ok ? `<div class="okbox" style="margin-bottom:10px">☁ 폰 앱에도 반영했어요 (${S.lastPush.n}개월)</div>` : IWCloud.isEditor() ? `<div class="warnbox" style="margin-bottom:10px"><b>폰 반영 실패:</b> ${esc(S.lastPush && S.lastPush.msg || '')} · 저장은 됐고, 다음 저장 때 자동으로 다시 시도해요</div>` : `<div class="warnbox" style="margin-bottom:10px">폰 앱에는 반영 안 됨: 설정 › 폰 연결에서 편집자 계정으로 로그인하세요</div>`) : ''}
       ${IWStore.mode !== 'nas' && saved.length ? `<div class="warnbox" style="margin-bottom:10px"><b>지금은 이 브라우저에만 저장됐어요.</b> 설정에서 NAS 저장 폴더를 연결하거나, 저장 기록 탭에서 백업 파일을 받아두세요.</div>` : ''}
       ${(S.lastCheck || []).map(c => `<div class="${c.bad.length ? 'badbox' : 'okbox'}" style="margin-bottom:10px"><b>홍보팀 요약표 대조</b>${checkHtml(c)}</div>`).join('')}
-      ${errors.length ? `<div class="badbox" style="margin-bottom:10px"><b>오류 ${errors.length}개</b><ul style="margin:6px 0 0;padding-left:18px">${errors.slice(0, 30).map(e => `<li><b>${esc(e.path)}</b>: ${esc(e.msg)}</li>`).join('')}${errors.length > 30 ? `<li>…외 ${errors.length - 30}개</li>` : ''}</ul></div>` : ''}
+      ${errors.length ? `<details class="small" style="margin-bottom:10px"><summary>처리 내역 · 저장하지 않은 파일 ${errors.length}개 (눌러서 이유 보기)</summary><ul style="margin:6px 0 0;padding-left:18px">${errors.slice(0, 30).map(e => `<li><b>${esc(e.path)}</b>: ${esc(e.msg)}</li>`).join('')}${errors.length > 30 ? `<li>…외 ${errors.length - 30}개</li>` : ''}</ul></details>` : ''}
       ${skippedDays.length ? `<details style="margin-bottom:8px"><summary>저장 안 한 파일 ${skippedDays.length}개 (빈 파일·일요일 등)</summary><ul>${skippedDays.slice(0, 40).map(x => `<li>${esc(x.path)}: ${esc(x.why)}</li>`).join('')}</ul></details>` : ''}
-      ${warnDays.length ? `<details style="margin-bottom:8px"><summary>경고가 있는 날 ${warnDays.length}일</summary><ul>${warnDays.slice(0, 60).map(r => `<li>${r.date} ${REGIONS[r.region].label}: ${r.warnings.filter(w => !w.startsWith('같은 연락처')).map(esc).join(' / ')}</li>`).join('')}</ul></details>` : ''}
+      ${warnDays.length ? `<details style="margin-bottom:8px"><summary>확인할 내용이 있는 날 ${warnDays.length}일</summary><ul>${warnDays.slice(0, 60).map(r => `<li>${r.date} ${REGIONS[r.region].label}: ${realWarns(r).map(esc).join(' / ')}</li>`).join('')}</ul></details>` : ''}
       <div class="row" style="justify-content:flex-end;margin-top:12px">
         ${errors.length || warnDays.length ? `<button class="btn" id="cpRep">오류·경고 내용 복사</button>` : ''}
-        <button class="btn" id="goInput">대기열 보기</button>${saved.length && IWCloud.enabled() && IWCloud.signedIn() ? `<button class="btn" id="goNotice">알림 보내기</button>` : ''}<button class="btn primary" id="goHome">대시보드 보기</button></div>
+        <button class="btn" id="goInput">저장 대기 보기</button>${saved.length && IWCloud.enabled() && IWCloud.signedIn() ? `<button class="btn" id="goNotice">알림 보내기</button>` : ''}<button class="btn primary" id="goHome">대시보드 보기</button></div>
       <p class="muted small" style="margin:10px 0 0">복사한 내용에는 이름·연락처가 들어가지 않아요. 그대로 붙여서 보내주면 원인을 찾을 수 있어요.</p>`);
     const cp = $('#cpRep'); if (cp) cp.onclick = () => copy(reportText(rep), '오류·경고 내용을 복사했어요');
     const gn = $('#goNotice'); if (gn) gn.onclick = () => openNotice();
@@ -3928,15 +3992,36 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
   function go(v) { S.view = v; document.querySelectorAll('.navbtn').forEach(x => x.classList.toggle('on', x.dataset.view === v)); render(); }
 
+  // 국내 원본 두 파일이 각각 어디까지 읽혔는지 · 한쪽이 늦으면 왜 안 들어오는지 보여줌
+  function krStatusHtml(compact) {
+    const k = S.krStatus; if (!k || !(S.srcHandles.krDir || (S.srcHandles.krA && S.srcHandles.krB))) return '';
+    const md = d => d ? `${+d.slice(5, 7)}/${+d.slice(8)}` : '-', tm = t => t ? new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-';
+    const today = todayStr(); let lastBiz = today; while (IW.dow(lastBiz) === 0) lastBiz = IW.addDays(lastBiz, -1);
+    let prevBiz = IW.addDays(lastBiz, -1); while (IW.dow(prevBiz) === 0) prevBiz = IW.addDays(prevBiz, -1);
+    const full = k.full || k.upto, lag = full < prevBiz;   // 어제(영업일)보다 더 늦으면 안내
+    const late = k.platform.missing ? 'platform' : k.call.missing ? 'call' : (k.platform.last || '') < (k.call.last || '') ? 'platform' : (k.call.last || '') < (k.platform.last || '') ? 'call' : null;
+    const nm = { platform: '플랫폼 명부', call: '전화·플친 DB' };
+    const tag = kk => kk.missing ? ' (아직 못 찾음)' : kk.cached ? ' (지난번에 읽은 내용)' : '';
+    const line = `국내 원본: 명부 <b>${md(k.platform.last)}</b>까지${tag(k.platform)} · 전화·플친 <b>${md(k.call.last)}</b>까지${tag(k.call)} 읽힘 → <b>${md(k.upto)}</b>까지 반영${full < k.upto ? ` <span style="color:var(--warn)">(${md(IW.addDays(full, 1))}${IW.addDays(full, 1) < k.upto ? '~' + md(k.upto) : ''}은 ${late === 'call' ? '전화·플친' : '명부'} 아직 — 저장되면 자동으로 채워져요)</span>` : ''}`;
+    const pr = k.print, prHtml = pr && pr.dates.length ? `<div class="small" style="margin-top:3px">인쇄 시트 대조 (${pr.dates.map(md).join('·')}): ${pr.diffs.length ? `<b style="color:var(--warn)">다름</b> ${pr.diffs.map(esc).join(' · ')} <span class="muted">— 숫자는 각 채널 시트 기준</span>` : '<span style="color:var(--ok)">일치 ✓</span>'}</div>` : '';
+    if (compact && !lag) return '';
+    const why = late && k[late].missing ? `<b>${nm[late]}</b> 파일을 아직 못 찾아서 다른 파일 숫자만 먼저 들어가 있어요 — 같은 폴더에 있는지 확인해주세요` : late ? `<b>${nm[late]}</b>에 ${md(IW.addDays(k[late].last, 1))}부터 읽힌 줄이 없어서, 그 뒤 날짜는 다른 파일 숫자만 먼저 들어가 있어요. 파일 수정 시각: ${tm(k[late].mod)}` : '';
+    const w = late ? k[late].warn : [];
+    return `<div class="small muted" style="margin:${compact ? '0 0 14px' : '2px 0 6px 78px'}">${line}${lag && why ? `<br>${why}` : ''}${lag && w.length ? `<div class="small" style="margin-top:4px">읽다가 걸린 줄: ${w.map(esc).join(' · ')}</div>` : ''}<span class="muted small"> · 확인 ${tm(k.at)}</span>${compact ? '' : prHtml}</div>`;
+  }
+  // 연결 원본마다 마지막으로 읽은 결과 (화면에 보여서 멈춘 곳을 바로 알 수 있게)
+  function srcStat(sk, ok, msg) { S.srcStat = S.srcStat || {}; S.srcStat[sk] = { ok, msg, at: S._scanAt || Date.now() }; }
   function srcRowsHtml() {
-    const hint = { en: 'Daily DB 폴더(★영어권 › DB)', kr: '홍보팀 주간 통합 엑셀 — 국내·영어권 공식 숫자', krA: '강남언니·바비톡·홈페이지 명부 엑셀', krB: '전화·플친 월별 DB 엑셀 (26년 11월 같은 시트)', jp: 'DB 폴더(★일본 › DB) — 안의 월 폴더까지 읽어요' };
+    const hint = { krDir: '명부·전화플친 엑셀이 들어있는 NAS 폴더 — 영어권처럼 폴더째 연결 (두 파일을 알아서 찾음)', en: 'Daily DB 폴더(★영어권 › DB)', kr: '홍보팀 주간 통합 엑셀 — 국내·영어권 공식 숫자', krA: '강남언니·바비톡·홈페이지 명부 엑셀', krB: '전화·플친 월별 DB 엑셀 (26년 11월 같은 시트)', jp: 'DB 폴더(★일본 › DB) — 안의 월 폴더까지 읽어요' };
+    const st = k => { const t = S.srcStat && S.srcStat[k]; if (!t || !S.srcHandles[k]) return ''; const tm = new Date(t.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+      return t.ok ? ` <span class="small" style="color:var(--ok)">✓ ${tm} 확인</span>` : ` <span class="small" style="color:var(--bad)">⚠ ${tm} ${esc(t.msg)}</span>`; };
     const row = (k, first) => { const h = S.srcHandles[k], v = SRC[k];
       return `<div class="row srcrow" style="margin:${first ? 10 : 4}px 0 4px;flex-wrap:wrap">${first ? `<span class="tag ${v.region}" style="min-width:70px;justify-content:center">${REGIONS[v.region].label}</span>` : '<span style="min-width:70px"></span>'}
-        <span class="small" style="flex:1;min-width:160px"><b>${esc(v.label.replace(/^(국내|일본어권|영어권)\s*/, '') || v.label)}</b> ${h ? `· ${esc(h.name)} <span class="muted">${h.kind === 'file' ? '파일' : '폴더'} 연결됨</span>` : `<span class="muted">· ${hint[k]}</span>`}</span>
+        <span class="small" style="flex:1;min-width:160px"><b>${esc(v.label.replace(/^(국내|일본어권|영어권)\s*/, '') || v.label)}</b> ${h ? `· ${esc(h.name)} <span class="muted">${h.kind === 'file' ? '파일' : '폴더'} 연결됨</span>${st(k)}` : `<span class="muted">· ${hint[k]}</span>`}</span>
         <button class="btn sm ${h ? '' : 'primary'}" data-src="${k}">${h ? '바꾸기' : v.file ? '파일 연결' : '폴더 연결'}</button>${h ? `<button class="btn sm ghost" data-unsrc="${k}" title="연결 해제">✕</button>` : ''}${k === 'jp' ? `<button class="btn sm" id="jpUpload" title="일본어권 엑셀을 직접 골라서 넣기 (여러 개 가능)">엑셀 올리기</button><input type="file" id="jpFileInput" multiple accept=".xlsx,.xls,.xlsm,.xlsb" class="hide">` : ''}</div>`; };
-    const kr = S.srcHandles.krA || S.srcHandles.krB;
-    const krNote = kr ? `<div class="small muted" style="margin:2px 0 6px 78px">${S.srcHandles.krA && S.srcHandles.krB ? '주간 통합 파일에 아직 없는 날(이번 주)을 원본 두 파일로 매일 채워요. 주간 파일이 들어오면 그 숫자로 바뀌어요.' : '<b style="color:var(--warn)">명부와 전화·플친 두 파일을 모두 연결해야</b> 하루치가 맞게 들어가요.'}</div>` : '';
-    return row('en', true) + row('kr', true) + row('krA') + row('krB') + krNote + row('jp', true);
+    const dir = !!S.srcHandles.krDir, both = S.srcHandles.krA && S.srcHandles.krB, one = (S.srcHandles.krA || S.srcHandles.krB) && !both;
+    const krNote = `<div class="small muted" style="margin:2px 0 6px 78px">${dir || both ? '주간 통합 파일에 아직 없는 날(이번 주)을 원본 DB로 매일 채워요. 주간 파일이 들어오면 그 숫자로 바뀌어요.' : one ? '<b style="color:var(--warn)">명부와 전화·플친 두 파일을 모두 연결해야</b> 하루치가 맞게 들어가요. (또는 위의 폴더 연결)' : '원본 DB는 <b>폴더 연결</b>(추천) 또는 두 파일을 각각 연결하세요.'}</div>`;
+    return row('en', true) + row('kr', true) + row('krDir') + (dir ? '' : row('krA') + row('krB')) + krNote + krStatusHtml(false) + row('jp', true);
   }
   function renderInput() {
     setAccent('en');
@@ -3964,13 +4049,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     </div>
     ${surgInputCard()}
     <div class="card" style="margin-top:16px">
-      <h3>대기열<span class="tag">${q.length}개</span>
+      <h3>저장 대기<span class="tag">${q.length}개</span>
         <span class="right row">${q.length ? `<button class="btn sm ghost" id="clearQ">비우기</button>` : ''}
         ${q.some(x => x.status === 'error') ? `<button class="btn sm" id="cpErr">오류 내용 복사</button>` : ''}
         <button class="btn primary" id="runBtn" ${q.some(x => x.status === 'wait') ? '' : 'disabled'}>분석 실행</button>
         <button class="btn primary" id="saveBtn" ${ready.length ? '' : 'disabled'} style="background:var(--ok)">선택한 ${readyDays}일치 저장</button></span></h3>
+      <p class="muted small" style="margin:-4px 0 8px">직접 넣은 파일이 저장되기 전에 잠깐 머무는 곳이에요. 자동 업데이트는 여기를 거치지 않고 바로 저장돼요 (확인이 필요한 파일만 여기 남아요).</p>
       ${errSummary()}
-      ${q.length ? queueTable() : `<div class="empty"><b>대기열이 비어 있어요</b>파일을 넣으면 여기에 쌓이고, <b>분석 실행 → 확인 → 저장</b> 순서로 진행돼요.</div>`}
+      ${q.length ? queueTable() : `<div class="empty"><b>저장 대기 중인 파일이 없어요</b>파일을 넣으면 여기에 쌓이고, <b>분석 실행 → 확인 → 저장</b> 순서로 진행돼요.</div>`}
     </div>`;
     bindInput();
   }
@@ -3979,7 +4065,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     if (!errs.length) return '';
     const g = {}; errs.forEach(x => { const k = String(x.error).replace(/ · 시트:.*$/, '').replace(/\(파일 종류: [^)]*\)/, ''); g[k] = (g[k] || 0) + 1; });
     const ok = S.queue.filter(x => x.status === 'done').length;
-    return `<div class="badbox" style="margin-bottom:12px"><b>오류 ${errs.length}개</b> · 분석 성공 ${ok}개 · 전체 ${S.queue.length}개<ul style="margin:6px 0 0;padding-left:18px">${Object.entries(g).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<li><b>${n}개</b> — ${esc(k)}</li>`).join('')}</ul></div>`;
+    return `<div class="warnbox" style="margin-bottom:12px"><b>저장 안 한 파일 ${errs.length}개</b> · 분석 성공 ${ok}개 · 전체 ${S.queue.length}개<ul style="margin:6px 0 0;padding-left:18px">${Object.entries(g).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<li><b>${n}개</b> — ${esc(k)}</li>`).join('')}</ul></div>`;
   }
   function queueTable() {
     return `<div class="tablewrap"><table class="list"><tr><th>저장</th><th>파일</th><th>권역</th><th>날짜</th><th>결과</th><th>기존 기록</th><th>확인할 것</th><th></th></tr>
@@ -3990,7 +4076,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       if (x.kind === 'weekly') return weeklyRow(x);
       let res = '<span class="muted">대기</span>';
       if (x.status === 'done') res = r.empty ? '<span class="tag warn">빈 파일</span>' : `<b>${r.total}건</b> <span class="muted small">${sorted(r.channels).filter(c => c[1]).map(c => esc(c[0]) + ' ' + c[1]).join(' · ')}</span>`;
-      if (x.status === 'error') res = `<span class="tag bad">오류</span><div class="small" style="color:var(--bad);margin-top:4px;max-width:340px">${esc(x.error)}</div>`;
+      if (x.status === 'error') res = `<span class="tag">저장 안 함</span><div class="small muted" style="margin-top:4px;max-width:340px">${esc(x.error)}</div>`;
       const canSave = x.status === 'done';
       return `<tr class="${ws.length ? 'flagged' : ''}">
         <td><input type="checkbox" data-inc="${x.id}" ${x.include && canSave ? 'checked' : ''} ${canSave ? '' : 'disabled'}></td>
@@ -4102,8 +4188,9 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     try { wb = XLSX.read(buf, { type: 'array' }); }
     catch (e) { x.status = 'error'; x.error = (/password|encrypt/i.test(e.message) || sig === 'ole') ? '암호화된 파일이에요 (문서 보안 프로그램/DRM 또는 암호). 브라우저에서는 열 수 없어요' : `엑셀로 읽지 못했어요 (${sig}): ${e.message}`; return; }
     if (sig !== 'xlsx' && sig !== 'ole' && wb.SheetNames.length <= 1) { x.status = 'error'; x.error = sig === 'drm' ? '문서 보안 프로그램(DRM)으로 잠긴 파일이에요. 브라우저에서는 내용을 읽을 수 없어요' : `엑셀 파일이 아니에요 (파일 종류: ${sig})`; return; }
+    if (x.krPair) { await analyzeKrRaw(x, wb); return; }
     if (IW.isWeeklyWorkbook(wb)) { analyzeWeekly(x, wb, lines); return; }
-    if (x.krPair || IW.isKrRawWorkbook(XLSX, wb)) { await analyzeKrRaw(x, wb); return; }
+    if (IW.isKrRawWorkbook(XLSX, wb)) { await analyzeKrRaw(x, wb); return; }
     if (x.region === 'jp' || (x.regionGuess && IW.isJapanWorkbook(XLSX, wb))) { x.region = 'jp'; analyzeJapan(x, wb, lines); return; }
     if (IWSurg.isSurgeryWorkbook(wb)) { x.status = 'error'; x.error = '수술 DB 파일이에요 — 데이터 입력 화면의 "수술 DB" 칸에서 파일 연결로 넣어주세요 (문의 통계에는 넣지 않았어요)'; return; }
     // 문의 DB 형식인지 먼저 확인 (주간 통합 시트도, 인쇄/채널 시트도 없으면 다른 종류의 파일)
@@ -4147,9 +4234,9 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       const wk = new Set(x.dates.filter(d => IW.dow(d) !== 0).map(d => IW.periodFor('week', d, S.settings).label));
       const mo = new Set(x.dates.map(d => d.slice(0, 7)));
       rec.warnings.unshift(`${x.rangeLabel} (${x.dates.length}일) 문의가 한 파일 → 첫날 ${+x.date.slice(5, 7)}/${+x.date.slice(8)}에 합산해 저장${wk.size > 1 || mo.size > 1 ? ` · ${mo.size > 1 ? '두 달' : '두 주'}에 걸쳐 있어 ${mo.size > 1 ? '월간·' : ''}주간 합계는 첫날 쪽에 모두 들어가요` : ' · 주간·월간 합계는 정확'}`);
-      if (IW.dow(x.date) === 0) rec.warnings.unshift('첫날이 일요일이에요 — 파일명 날짜를 확인해주세요');
+
     }
-    if (IW.dow(x.date) === 0 && !(x.dates && x.dates.length > 1)) { rec.warnings.unshift(rec.empty ? '일요일 휴진 파일' : '일요일인데 데이터가 있음: 파일명 날짜를 확인하세요'); x.include = false; }
+    if (IW.dow(x.date) === 0 && !(x.dates && x.dates.length > 1) && !rec.empty) rec.warnings.unshift('일요일 문의 (그대로 저장)');
     if (rec.empty) { x.include = false; rec.warnings.unshift('문의 0건 (아직 미입력이면 저장 안 함 · 실제 0건이면 체크해서 저장)'); }
     const wk = S.records[rec.key];
     if (wk && wk.parser === 'weekly-v1' && !wk.empty) {
@@ -4173,7 +4260,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const dw = (x.dateWarn || []).filter(w => !/폴더 이름이 없어 연도/.test(w));   // 일본어권은 월 폴더(11월)라 연도는 늘 자동 판단
     const rec = IW.buildRecord(parsed, { date: x.date, region: 'jp', parser: 'jp-v1', warnings: dw, rangeDates: x.dates, source: { path: x.path, name: x.file.name, lastModified: x.file.lastModified, size: x.file.size } }, S.settings);
     if (x.dates && x.dates.length > 1) { rec.range = { dates: x.dates, label: x.rangeLabel }; rec.warnings.unshift(`${x.rangeLabel} (${x.dates.length}일) 문의가 한 파일 → 첫날에 합산해 저장`); }
-    if (IW.dow(x.date) === 0) { rec.warnings.unshift(rec.empty ? '일요일 파일' : '일요일인데 데이터가 있음: 파일명 날짜를 확인하세요'); x.include = false; }
+    if (offDay(x.date, 'jp') && !rec.empty) rec.warnings.unshift(`${IW.dow(x.date) === 0 ? '일요일' : '토요일'} 문의 (그대로 저장)`);
     if (rec.empty) { x.include = false; rec.warnings.unshift('문의 0건 (아직 미입력이면 저장 안 함 · 실제 0건이면 체크해서 저장)'); }
     x.record = rec; x.status = 'done';
     parsed.inquiries.slice(0, 2).forEach(q => lines.push({ d: x.date, ch: q.channel, nm: IW.maskName(q.name), ct: '', pt: q.part }));
@@ -4214,40 +4301,81 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     // 짝 파일: 대기열에서 먼저 읽은 것 → 연결된 파일 순서로 찾음
     for (const kind of ['platform', 'call']) {
       if (P[kind]) continue;
+      const kp = x.krPartners && x.krPartners[kind];
+      if (kp) { take(kp.p, kp.file, kp.path); continue; }   // 다시 계산할 때: 이미 합친 짝 파일
       const q = S.queue.find(o => o !== x && o.krParsed && o.krParsed.kind === kind);
-      if (q) { take(q.krParsed, q.file, q.path); q.include = false; q.status = 'done'; q.error = null; q.kind = 'weekly'; q.rawKr = true; q.records = []; q.notes = ['짝 파일과 함께 아래 줄에서 반영']; continue; }
+      if (q) { take(q.krParsed, q.file, q.path); (x.krPartners = x.krPartners || {})[kind] = { p: q.krParsed, file: q.file, path: q.path }; const qi = S.queue.indexOf(q); if (qi >= 0) S.queue.splice(qi, 1); continue; }   // 짝 파일은 이 줄 하나로 합침
+      if (S.srcHandles.krDir && S.krDirFiles && !P[kind]) {   // 폴더로 연결: 폴더 안 엑셀 중 이 종류인 최신 파일
+        const cand = [];
+        for (const it of S.krDirFiles) { if (x.krPair && x.krPair.some(k => k.path === it.path)) continue; try { const f = await it.handle.getFile(); cand.push({ f, path: it.path }); } catch (e) { } }
+        cand.sort((a, b) => b.f.lastModified - a.f.lastModified);
+        for (const c of cand) { if (P[kind]) break; try { const wb2 = await readWb(c.f); if (IW.isKrRawWorkbook(XLSX, wb2)) take(IW.parseKrRaw(XLSX, wb2, S.settings, po), c.f, c.path); } catch (e) { } }
+        if (P[kind]) continue;
+      }
       const h = S.srcHandles[kind === 'platform' ? 'krA' : 'krB'];
       if (h) { try { if ((await h.queryPermission({ mode: 'read' })) === 'granted') { const f = await h.getFile(); take(IW.parseKrRaw(XLSX, await readWb(f), S.settings, po), f, h.name); } } catch (e) { x.status = 'error'; x.error = `${h.name}: 읽지 못했어요 (${e.name}) — 다음 확인 때 다시 시도`; return; } }
     }
     const nm = { platform: '플랫폼 명부(강남언니·바비톡·홈페이지)', call: '전화·플친 DB' };
-    if (!P.platform || !P.call) {
-      const have = P.platform ? 'platform' : 'call', miss = have === 'platform' ? 'call' : 'platform';
-      x.krParsed = P[have]; x.status = 'error';
-      x.error = `${nm[have]} 파일이에요. 국내 하루치는 ${nm.platform}와 ${nm.call} 두 파일을 합쳐야 맞아서, ${nm[miss]} 파일도 같이 넣거나 연결해주세요`;
-      return;
+    if (!P.platform && !P.call && x.krPair) { x.status = 'done'; x.include = false; x.kind = 'weekly'; x.rawKr = true; x.records = []; x.notes = ['국내 원본 DB가 아닌 엑셀이라 건너뜀']; x.date = null; x.region = null; return; }
+    if (!P.platform && !P.call) { x.status = 'error'; x.error = '국내 원본 DB를 읽지 못했어요 — 다음 확인 때 다시 시도'; return; }
+    // 이미 들어간 숫자가 날아가지 않게: 한쪽 파일을 못 찾았거나(연결 안 됨·잠깐 못 읽음) 저장 도중이라 줄이 빠져 보이면
+    // 마지막으로 제대로 읽은 그 파일 내용(이름·연락처 없이 채널·부위·예약 표시만)을 대신 씀
+    const P0 = { platform: P.platform && P.platform.last, call: P.call && P.call.last }, P0last = k => P0[k] || '-';
+    const preNotes = [], cache = S.krLast || (S.krLast = (await IWStore.getKV('krLast')) || {}), fromCache = {};
+    for (const kind of ['platform', 'call']) {
+      const c = cache[kind];
+      if (!c || !c.p) continue;
+      if (!P[kind]) { P[kind] = c.p; names[kind] = c.name; fromCache[kind] = true; srcs.push({ path: c.path, name: c.name, lastModified: c.mod, size: 0 }); preNotes.push(`${nm[kind]} 파일을 이번에 못 읽어서, 마지막으로 읽은 내용(${new Date(c.at).toLocaleString('ko-KR')})을 그대로 씀`); continue; }
+      const lost = Object.keys(c.p.days).filter(d => d >= W.from && d <= (P[kind].last || '') && c.p.days[d].length && !(P[kind].days[d] || []).length);
+      const back = c.p.last && (P[kind].last || '') < c.p.last && c.p.last >= W.from;   // 마지막 날짜가 거꾸로 줄어듦
+      if (back || lost.length >= 3) { P[kind] = c.p; names[kind] = c.name; fromCache[kind] = true; preNotes.push(`${nm[kind]} 파일에서 ${back ? `${c.p.last}까지 있던 줄이 ${P0last(kind)}까지만 보여서` : `${lost.length}일치 줄이 갑자기 안 보여서`}(저장 중이었을 수 있어요) 마지막으로 읽은 내용을 그대로 씀`); }
     }
-    // 두 파일 모두 적힌 날까지만 (한쪽이 아직 입력 전인 날은 숫자가 모자라니까 기다림)
-    const upto = [P.platform.last, P.call.last, W.to].filter(Boolean).sort()[0];
+    let missKind = null;
+    if (!P.platform || !P.call) {   // 한쪽은 아예 처음부터 없음 → 있는 파일 숫자만이라도 넣고 '아직' 표시
+      missKind = P.platform ? 'call' : 'platform';
+      P[missKind] = { kind: missKind, days: {}, first: null, last: null, warnings: [], printCheck: null }; names[missKind] = '(아직 못 찾음)';
+      preNotes.push(`${nm[missKind]} 파일을 아직 못 찾아서 ${nm[missKind === 'call' ? 'platform' : 'call']} 숫자만 먼저 넣어요 — 연결되면 자동으로 합쳐요`);
+    }
+    // 제대로 읽은 파일은 다음을 위해 기억 (최근 것만)
+    const keepFrom = IW.addDays(W.from, -14);
+    for (const kind of ['platform', 'call']) {
+      if (fromCache[kind] || kind === missKind) continue;
+      const p0 = P[kind], days = {}; Object.keys(p0.days).forEach(d => { if (d >= keepFrom) days[d] = p0.days[d]; });
+      const sf = srcs.find(o => o.name === names[kind]) || {};
+      cache[kind] = { p: { kind, days, first: p0.first, last: p0.last, warnings: p0.warnings.slice(-12), printCheck: p0.printCheck || null }, name: names[kind], path: sf.path || names[kind], mod: sf.lastModified || null, at: Date.now() };
+    }
+    try { await IWStore.setKV('krLast', cache); } catch (e) { }
+    // 업데이트되는 대로 반영: 한쪽 파일에만 적힌 날도 먼저 넣고 '아직' 표시 → 다른 파일이 저장되면 다시 계산해서 채움
+    const lasts = [P.platform.last, P.call.last].filter(Boolean).sort();
+    let full = [lasts[0] || W.to, W.to].sort()[0]; const upto = [lasts[lasts.length - 1] || W.to, W.to].sort()[0];
+    if (missKind) full = IW.addDays(W.from, -1);
+    const nmShort = { platform: '명부(강남언니·바비톡·홈페이지)', call: '전화·플친' };
+    const lagKind = missKind || ((P.platform.last || '') < (P.call.last || '') ? 'platform' : (P.call.last || '') < (P.platform.last || '') ? 'call' : null);
+    const fi = kind => { const f = srcs.find(o => o.name === names[kind]) || {}; return { last: P[kind].last, name: names[kind], mod: f.lastModified || null, cached: !!fromCache[kind], missing: kind === missKind, warn: P[kind].warnings.filter(w => !/오타로 보임/.test(w)).slice(-4) }; };
+    S.krStatus = { at: Date.now(), platform: fi('platform'), call: fi('call'), upto, full, weeklyLast: W.weeklyLast, print: P.platform.printCheck || null };
+    try { IWStore.setKV('krStatus', S.krStatus); } catch (e) { }
     const recs = [], notes = [], dels = [];
-    notes.push(`국내 원본 DB로 인식: ${names.platform} + ${names.call}`);
+    notes.push(`국내 원본 DB로 인식: ${names.platform} + ${names.call}`, ...preNotes);
+    if (P.platform.printCheck && P.platform.printCheck.diffs.length) notes.push('인쇄 시트 대조 — 다름: ' + P.platform.printCheck.diffs.join(' · '));
     notes.push(W.weeklyLast ? `주간 통합 파일은 ${W.weeklyLast}까지 있어서, 그 다음 날(${W.from})부터 원본 DB로 채움` : `주간 통합 파일 기록이 없어 최근 45일(${W.from}~)을 원본 DB로 채움`);
-    notes.push(`명부는 ${P.platform.last || '-'}까지, 전화·플친은 ${P.call.last || '-'}까지 적혀 있어 ${upto}까지 반영${upto < W.to ? ` (그 뒤는 두 파일 모두 적히면 자동 반영)` : ''}`);
+    notes.push(`명부는 ${P.platform.last || '-'}까지, 전화·플친은 ${P.call.last || '-'}까지 적혀 있어 ${upto}까지 반영${full < upto ? ` (${IW.addDays(full, 1)}~${upto}은 ${nmShort[lagKind]} 아직 — 저장되면 자동으로 다시 계산)` : ''}`);
     const start = W.weeklyLast && IW.addDays(W.weeklyLast, -6) < W.from ? IW.addDays(W.weeklyLast, -6) : W.from;   // 주간 파일 마지막 한 주는 덜 옮겨진 날이 있는지 확인
     for (let d = start; d <= upto; d = IW.addDays(d, 1)) {
       const inq = (P.platform.days[d] || []).concat(P.call.days[d] || []);
       const key = `${d}|kr`, old = PW[key] || S.records[key];
       let over = null;
       if (old && old.parser === 'weekly-v1' && !old.empty) {
-        if (IW.dow(d) === 0 || !inq.length) continue;
+        if (!inq.length) continue;
         over = krIncomplete(old, IW.buildRecord({ inquiries: inq, warnings: [] }, { date: d, region: 'kr' }, S.settings));
         if (!over) continue;
         notes.push(`${d}: 주간 통합 파일에 아직 덜 옮겨진 것으로 보여요 (${over.join(', ')}) → 원본 DB 숫자로 임시 반영, 주간 파일이 다 채워지면 그 숫자로 바뀌어요`);
       } else if (d < W.from && !(old && old.parser === 'kr-raw-v1')) continue;
-      if (IW.dow(d) === 0) { if (inq.length) notes.push(`${d}(일) 문의 ${inq.length}건 — 휴진일이라 저장 안 함`); continue; }
-      if (!inq.length) { if (old && old.parser === 'kr-raw-v1') dels.push(key); continue; }
-      const rec = IW.buildRecord({ inquiries: inq, warnings: [] }, { date: d, region: 'kr', parser: 'kr-raw-v1', source: { path: '국내 원본 DB', name: `${names.platform} + ${names.call}`, files: srcs } }, S.settings);
+      if (!inq.length) { if (old && old.parser === 'kr-raw-v1' && !missKind) dels.push(key); continue; }   // 한쪽 파일이 없으면 이미 있는 날은 절대 안 지움
+      if (missKind && old && !old.empty && old.partialKr !== missKind) continue;   // 한쪽 파일이 없을 땐 이미 두 파일로 들어간 날을 덮어쓰지 않음
+      const rec = IW.buildRecord({ inquiries: inq, warnings: [] }, { date: d, region: 'kr', parser: 'kr-raw-v1', source: { path: '국내 원본 DB', name: `${names.platform} + ${names.call}`, files: srcs, lastModified: Math.max(...srcs.map(f => f.lastModified || 0)) || undefined } }, S.settings);
       rec.warnings = rec.warnings.map(w => w.replace('분류 안 된 부위:', '기타부위로 센 단어:'));
       rec.warnings.unshift('국내 원본 DB 기준 임시 집계 — 주간 통합 파일에 이 날이 들어오면 그 숫자로 바뀌어요');
+      if (d > full && lagKind) { rec.partialKr = lagKind; rec.warnings.unshift(`${nmShort[lagKind]} 파일에 아직 이 날이 없어서 ${nmShort[lagKind === 'call' ? 'platform' : 'call']}만 센 숫자예요 — 저장되면 자동으로 다시 계산돼요`); }
       if (over) { rec.overWeekly = true; rec.warnings.unshift(`주간 통합 파일의 이 날은 아직 덜 옮겨짐 (${over.join(', ')})`); }
       recs.push(rec);
     }
@@ -4337,7 +4465,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     // 오늘보다 미래 날짜는 저장하지 않음 (파일 이름 날짜 실수·미리 만든 파일 대비)
     const today = todayStr(), future = [...byKey.values()].filter(r => r.date > today);
     future.forEach(r => byKey.delete(r.key));
-    if (future.some(r => !r.empty)) { const fl = future.filter(r => !r.empty); S._futureIssues = fl.map(r => ({ path: (r.source && r.source.name) || r.date, msg: `${r.date} (${REGIONS[r.region].label}) — 오늘보다 미래 날짜라 저장하지 않았어요. 파일 이름의 날짜를 확인해주세요` })); S.sync.issues = (S.sync.issues || []).concat(S._futureIssues); toast(`미래 날짜 ${fl.length}일은 저장하지 않았어요 — 파일 이름 날짜를 확인해주세요`, 7000); }
+    if (future.some(r => !r.empty)) { const fl = future.filter(r => !r.empty); S._futureIssues = fl.map(r => ({ path: (r.source && r.source.name) || r.date, msg: `${r.date} (${REGIONS[r.region].label}) — 오늘보다 미래 날짜라 저장하지 않았어요. 파일 이름의 날짜를 확인해주세요` })); S.sync.issues = (S.sync.issues || []).concat(S._futureIssues); }
     const who = IWCloud.enabled() && IWCloud.signedIn() && !IWCloud.quiet ? IWCloud.email() : '';   // 관리자 계정은 저장한 사람에 안 남김
     const recs = [...byKey.values()].map(r => Object.assign({}, r, { savedAt: now, savedBy: who || undefined, savedAsZero: r.empty ? true : undefined }));
     const delKeys = [...new Set(sel.flatMap(x => x.deletes || []))].filter(k => S.records[k] && !byKey.has(k));
@@ -4353,7 +4481,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       queuePush(recs);
       await reload();
       const pr = await pushPending();
-      if (pr && pr.ok && numChanged) offerNews();   // 저장 후 "폰에 알림 보낼까요?"
+      if (pr && pr.ok && numChanged && !opts.silent) offerNews();   // 저장 후 "폰에 알림 보낼까요?"
       const where = IWStore.memoryOnly ? `${recs.length}일치를 임시로 보관했어요 · 이 창을 닫으면 사라져요 (위 빨간 안내 참고)` : IWStore.mode === 'nas' ? `${recs.length}일치 저장 완료 (NAS 폴더)` : `${recs.length}일치 저장 완료 (이 PC의 크롬에 저장)`;
       const whereAll = (recs.length ? where : `저장 위치: ${IWStore.mode === 'nas' ? 'NAS 폴더' : '이 PC의 크롬'}`) + (delKeys.length ? ` · 비워진 ${delKeys.length}일 삭제` : '');
       if (!opts.auto) toast(whereAll + (pr ? (pr.ok ? ` · 폰에도 반영 (${pr.n}개월)` : ` · 폰 반영 실패: ${pr.msg} (다음 저장 때 다시 시도)`) : ''), 6500);
@@ -4453,14 +4581,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     for (let i = 0; i < lead; i++) cells += `<div class="d out"></div>`;
     let monthTotal = 0;
     for (let d = 1; d <= days; d++) {
-      const ds = IW.ymd(y, m, d), sun = IW.dow(ds) === 0, list = byDate[ds] || [];
+      const ds = IW.ymd(y, m, d), list = byDate[ds] || [], sun = offDay(ds, S.region) && !list.length;
       const tot = list.reduce((s, r) => s + r.total, 0); monthTotal += tot;
       const miss = !sun && !list.length && ds < today;
       const a = tot / mx;
       const bg = tot ? `background:color-mix(in srgb, var(--accent) ${Math.round(8 + a * 34)}%, var(--card))` : '';
       cells += `<div class="d ${sun ? 'sun' : ''} ${miss ? 'miss' : ''} ${ds === today ? 'today' : ''}" data-day="${ds}" style="${bg}">
-        <span class="n">${d}${sun ? ' · 휴진' : ''}</span>
-        ${list.length ? `<div class="rg">${list.map(r => `<i class="tag ${r.region}">${REGIONS[r.region].label[0]}${r.total}</i>`).join('')}${list.some(r => (r.warnings || []).length) ? '<i class="tag warn">!</i>' : ''}</div><span class="t">${tot}<small>건</small></span>` : (miss ? '<span class="small" style="color:var(--warn);margin-top:auto">미입력</span>' : '')}
+        <span class="n">${d}${sun ? (IW.dow(ds) === 0 ? ' · 휴진' : ' · 휴무') : ''}</span>
+        ${list.length ? `<div class="rg">${list.map(r => `<i class="tag ${r.region}">${REGIONS[r.region].label[0]}${r.total}</i>`).join('')}${list.some(r => realWarns(r).length) ? '<i class="tag warn" title="확인할 내용이 있어요 — 날짜를 눌러 보세요">!</i>' : ''}</div><span class="t">${tot}<small>건</small></span>` : (miss ? '<span class="small" style="color:var(--warn);margin-top:auto">미입력</span>' : '')}
       </div>`;
     }
     $('#main').innerHTML = `
@@ -4474,13 +4602,19 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     $('#cPrev').onclick = () => mv(-1); $('#cNext').onclick = () => mv(1);
     document.querySelectorAll('[data-day]').forEach(el => el.onclick = () => dayDetail(el.dataset.day, byDate[el.dataset.day] || []));
   }
+  /* 경고 중 '참고'(숫자는 맞게 들어갔고 어떻게 처리했는지 알려주는 말)와 '확인 필요'(사람이 봐야 하는 것)를 나눔 */
+  // '!'(확인 필요)는 숫자가 틀릴 수 있는 경우만. 나머지는 '처리 내역'으로 접어둠
+  const REAL_WARN = [];   // 경고(!)는 띄우지 않음 — 모든 안내는 그날 '처리 내역'에 접어둠
+  const isInfoWarn = w => !REAL_WARN.some(re => re.test(w));
+  const realWarns = r => (r.warnings || []).filter(w => !isInfoWarn(w)), infoWarns = r => (r.warnings || []).filter(isInfoWarn);
+  const warnList = (arr, label, open) => arr.length ? `<details style="margin-top:6px"${open ? ' open' : ''}><summary>${label} ${arr.length}개</summary><ul>${arr.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>` : '';
   function dayDetail(ds, list) {
     if (IW.dow(ds) === 0 && !list.length) return;
     modal(`<h3 style="margin:0 0 12px">${ds} (${DOW[IW.dow(ds)]})</h3>` + (list.length ? list.map(r => `
       <div class="card" style="box-shadow:none;margin-bottom:12px"><h3><span class="tag ${r.region}">${REGIONS[r.region].label}</span> ${r.total}건 <span class="right muted small">${esc(r.source && r.source.name || '')}</span></h3>
       <div class="small"><b>채널</b> ${sorted(r.channels).filter(c => c[1]).map(c => `${esc(c[0])} ${c[1]}`).join(' · ') || '없음'}</div>
       <div class="small" style="margin-top:4px"><b>부위</b> ${sorted(r.parts).map(c => `${esc(c[0])} ${c[1]}`).join(' · ') || '없음'}</div>
-      ${(r.warnings || []).length ? `<details style="margin-top:6px"><summary>경고 ${r.warnings.length}개</summary><ul>${r.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}
+      ${warnList(realWarns(r), '<b style="color:var(--warn)">확인 필요</b>', true)}${warnList(infoWarns(r), '<span class="muted">처리 내역</span>', false)}
       <div class="muted small" style="margin-top:6px">저장: ${r.savedAt ? new Date(r.savedAt).toLocaleString('ko-KR') : '-'} · 원본 수정: ${r.source && r.source.lastModified ? new Date(r.source.lastModified).toLocaleString('ko-KR') : '-'}</div></div>`).join('')
       : `<div class="empty"><b>저장된 기록이 없어요</b>데이터 입력에서 이 날짜 파일을 넣어주세요.</div>`) + `<div class="row" style="justify-content:flex-end"><button class="btn" onclick="document.getElementById('overlay').classList.remove('show')">닫기</button></div>`);
   }
@@ -4731,6 +4865,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     document.addEventListener('visibilitychange', () => { if (!document.hidden) checkDataUpdate(); });
     setInterval(checkDataUpdate, 5 * 60000);
     for (const r of Object.keys(SRC)) { const h = await IWStore.getSource(r); if (h) S.srcHandles[r] = h; }
+    try { S.krStatus = await IWStore.getKV('krStatus'); } catch (e) { }
     try { const sx = await IWStore.getSource('sx'); S.surgSrc = Array.isArray(sx) ? sx : sx ? [sx] : []; } catch (e) { S.surgSrc = []; }
     setInterval(() => surgSync(), SYNC_MS);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) surgSync(); });
