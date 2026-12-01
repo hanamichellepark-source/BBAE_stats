@@ -871,7 +871,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   const PLATFORM_SHEETS = ['강남언니', '바비톡', '홈페이지'];
   function rawRows(XLSX, ws, maxCol = 12) {
     if (!ws || !ws['!ref']) return [];
-    const rg = XLSX.utils.decode_range(ws['!ref']); if (rg.e.c >= maxCol) rg.e.c = maxCol - 1; if (rg.e.r > 6000) rg.e.r = 6000;
+    const rg = XLSX.utils.decode_range(ws['!ref']); rg.s.r = 0; rg.s.c = 0;   // 시트가 1행이 비어 2행부터 시작해도 줄 번호가 엑셀과 같게 (첫 줄을 제목으로 보고 건너뛰는 일 방지)
+    if (rg.e.c >= maxCol) rg.e.c = maxCol - 1; if (rg.e.r > 6000) rg.e.r = 6000;
     return XLSX.utils.sheet_to_json(Object.assign({}, ws, { '!ref': XLSX.utils.encode_range(rg) }), { header: 1, raw: true, defval: '', blankrows: true });
   }
   // A열 한 칸 → {y?, m, d} (연도가 없으면 y 없음). 날짜가 아니면 null
@@ -924,7 +925,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       const n = sn.trim(); if (norm(n).startsWith('인쇄') || NOT_CH.test(n)) return false;
       if (PLATFORM_SHEETS.includes(n)) return true;
       const rows = rawRows(XLSX, wb.Sheets[sn], 4); let dates = 0, phones = 0;
-      for (const r of rows.slice(0, 400)) { if (cellYmd(XLSX, r[0])) dates++; if (/0\d{1,2}[-\s.]?\d{3,4}[-\s.]?\d{4}/.test(clean(r[2]))) phones++; }
+      for (const r of rows.slice(0, 400)) { if (cellYmd(XLSX, r[0])) dates++; if (/0\d{1,2}[-\s.]?\d{3,4}[-\s.]?\d{4}/.test(clean(r[2])) || /^\d{1,2}\.\d{1,2}\s/.test(clean(r[3]))) phones++; }
       return dates >= 1 && phones >= 1;
     });
   }
@@ -937,6 +938,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function isKrRawWorkbook(XLSX, wb) { return isPlatformWorkbook(wb) || isCallWorkbook(XLSX, wb); }
   // 결과: { kind:'platform'|'call', days:{date:[문의]}, first, last, warnings }  · 이름·연락처는 담지 않음
   function parseKrRaw(XLSX, wb, settings, opts = {}) {
+    const newCallCh = [];
     const days = {}, warnings = []; let kind, first = null, last = null;
     const today = opts.today || fmtDate(new Date());
     const push = (date, q) => { (days[date] = days[date] || []).push(q); if (!first || date < first) first = date; if (!last || date > last) last = date; };
@@ -951,7 +953,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
         const heads = [];   // 시트 안에 채널 제목 줄(예: '성예사', '구글')이 있으면 그 아래는 그 채널
         const marks = [];
         const stops = [];   // A열에 날짜가 아닌 글이 있으면 그 아래는 앞 날짜로 세지 않음 (다른 날에 잘못 더하지 않게)
-        rows.forEach((r, i) => { if (i < 1) return; const c = cellYmd(XLSX, r[0]); const hd = !c && chHeader(XLSX, r); if (hd) { heads.push({ i, ch: normChannel(hd, settings) }); stops.push(i); if (!newCh.includes(heads[heads.length - 1].ch)) newCh.push(heads[heads.length - 1].ch); return; } if (c && validDate(c.y || 2000, c.m, c.d) && !(c.m === 2 && c.d === 29 && !c.y)) marks.push(Object.assign(c, { i })); else if (clean(r[0]) && i > 1) { stops.push(i); warnings.push(`${sn} ${i + 1}행: A열 "${clean(r[0]).slice(0, 12)}"를 날짜로 못 읽음 → 그 아래 줄은 안 셈 (날짜를 "11월 14일"처럼 적어주세요)`); } });
+        rows.forEach((r, i) => { if (i < 1 && !cellYmd(XLSX, r[0])) return; const c = cellYmd(XLSX, r[0]); const hd = !c && chHeader(XLSX, r); if (hd) { heads.push({ i, ch: normChannel(hd, settings) }); stops.push(i); if (!newCh.includes(heads[heads.length - 1].ch)) newCh.push(heads[heads.length - 1].ch); return; } if (c && validDate(c.y || 2000, c.m, c.d) && !(c.m === 2 && c.d === 29 && !c.y)) marks.push(Object.assign(c, { i })); else if (clean(r[0]) && i > 1) { stops.push(i); warnings.push(`${sn} ${i + 1}행: A열 "${clean(r[0]).slice(0, 12)}"를 날짜로 못 읽음 → 그 아래 줄은 안 셈 (날짜를 "11월 14일"처럼 적어주세요)`); } });
         fillYears(marks, today);
         marks.forEach((x, k) => { if (k && ymd(x.y, x.m, x.d) < ymd(marks[k - 1].y, marks[k - 1].m, marks[k - 1].d)) warnings.push(`${sn} ${x.i + 1}행: 날짜가 위 줄보다 앞서요 (${x.m}/${x.d}) — 순서를 확인해주세요`); });
         for (let k = 0; k < marks.length; k++) {
@@ -1013,10 +1015,16 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
             date = ymd(y, c.m, c.d);
             if (c.m !== smo) warnings.push(`${sn} ${i + 1}행: ${c.m}/${c.d} 날짜가 ${smo}월 시트에 있어요`);
           } else if (clean(r[0])) { warnings.push(`${sn} ${i + 1}행: A열 "${clean(r[0]).slice(0, 12)}"를 날짜로 못 읽음 → 그 아래 줄은 안 셈 (날짜를 "11월 14일"처럼 적어주세요)`); date = null; }
-          const bl = clean(r[1]); let lab = bl.match(/^(전화|플친|카톡)\s*\d*$/);
-          if (!lab && /^(전[화하]|[플필풀][친찬칭]|카톡)\s*\d*$/.test(bl)) { lab = [bl, bl[0] === '전' ? '전화' : '플친']; warnings.push(`${sn} ${i + 1}행: B열 "${bl}" → "${lab[1]}"로 셈 (오타로 보임)`); }
-          if (!lab) { if (bl && date) warnings.push(`${sn} ${i + 1}행: B열 "${bl.slice(0, 10)}" — 전화/플친이 아니라서 안 셈`); return; }
-          const st = clean(r[2]), pt = clean(r[3]);
+          const bl0 = clean(r[1]), st = clean(r[2]), pt = clean(r[3]);
+          if (/^[x×ⅹ]+$/i.test(bl0) || /^\S{1,3}?\s*[x×ⅹ]+$/i.test(bl0) && !/\d/.test(bl0)) return;   // '전화x', '플친xxx' = 그날 없음 표시
+          const bl = bl0.replace(/\s*\(.*?\)\s*$/, '');   // '전화3(2명)', '플친1(외국인)' → 꼬리표는 떼고 셈
+          let lab = bl.match(/^(전화|플친|카톡)\s*\d*$/);
+          if (!lab && /^(전[화하회]|잔회|[플필풀츨][친찬칭치]|카톡)\s*\d*$/.test(bl)) { lab = [bl, /^[전잔]/.test(bl) ? '전화' : '플친']; warnings.push(`${sn} ${i + 1}행: B열 "${bl}" → "${lab[1]}"로 셈 (오타로 보임)`); }
+          if (!lab && /^[가-힣A-Za-z]{2,8}\s*\d+$/.test(bl) && /비용|예약/.test(st)) {   // 전화·플친처럼 적힌 새 유입 경로 (예: 인스타1 · 비용o 예약x) → 자동 추가
+            lab = [bl, bl.replace(/\s*\d+$/, '')]; if (!newCallCh.includes(lab[1])) { newCallCh.push(lab[1]); warnings.push(`새 유입 경로 자동 추가: ${lab[1]} (${sn})`); }
+          }
+          if (!lab) { if (bl && date && (st || pt)) warnings.push(`${sn} ${i + 1}행: B열 "${bl.slice(0, 10)}" — 유입 경로로 못 읽어서 안 셈`); return; }
+          if (/\(\s*\d+\s*명\s*\)/.test(bl0)) warnings.push(`${sn} ${i + 1}행: "${bl0}" → 문의 1건으로 셈`);
           if (!st && !pt) return;   // 번호만 미리 적어둔 빈 줄
           if (!date) { warnings.push(`${sn} ${i + 1}행: 위에 날짜가 없어 안 셈`); return; }
           if (date > today) return;
@@ -1957,10 +1965,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 (function () {
   'use strict';
   const { REGIONS } = IW;
-  const APP_VERSION = '2612011330';
+  const APP_VERSION = '2612011700';
   const LOGO_SVG = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\"> <defs> <linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#D8323F\"/><stop offset=\".55\" stop-color=\"#BE1E2D\"/><stop offset=\"1\" stop-color=\"#8E1622\"/></linearGradient> <linearGradient id=\"area\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".34\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0\"/></linearGradient> <radialGradient id=\"sheen\" cx=\".25\" cy=\"0\" r=\".9\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".22\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0\"/></radialGradient> <radialGradient id=\"glow\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".55\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0\"/></radialGradient> <linearGradient id=\"fx\" x1=\"0\" x2=\"1\"><stop offset=\".55\" stop-color=\"#fff\"/><stop offset=\".83\" stop-color=\"#000\"/></linearGradient><mask id=\"fade\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"512\" height=\"512\"><rect width=\"512\" height=\"512\" fill=\"url(#fx)\"/></mask> <clipPath id=\"c\"><rect width=\"512\" height=\"512\" rx=\"112\"/></clipPath> </defs> <g clip-path=\"url(#c)\"> <rect width=\"512\" height=\"512\" fill=\"url(#bg)\"/> <rect width=\"512\" height=\"512\" fill=\"url(#sheen)\"/> <g stroke=\"#fff\" stroke-opacity=\".09\" stroke-width=\"2\"><line x1=\"0\" y1=\"176\" x2=\"512\" y2=\"176\"/><line x1=\"0\" y1=\"272\" x2=\"512\" y2=\"272\"/><line x1=\"0\" y1=\"368\" x2=\"512\" y2=\"368\"/></g> <path d=\"M-20,368 C60,368 94,262 170,262 S276,378 342,330 S408,178 422,128 L422,532 L-20,532 Z\" fill=\"url(#area)\" mask=\"url(#fade)\"/> <path d=\"M-20,368 C60,368 94,262 170,262 S276,378 342,330 S408,178 422,128\" fill=\"none\" stroke=\"#fff\" stroke-width=\"34\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/> <circle cx=\"422\" cy=\"128\" r=\"64\" fill=\"url(#glow)\"/> <circle cx=\"422\" cy=\"128\" r=\"28\" fill=\"#fff\"/> <circle cx=\"422\" cy=\"128\" r=\"11\" fill=\"#BE1E2D\"/> </g></svg>";
   // 앱이 새 버전으로 바뀌면 전체 화면으로 보여줄 변경 내용 (버전마다 고쳐 쓰기)
-  const WHATS_NEW = ['설정 화면에서 병원 휴진일을 바로 추가·삭제할 수 있어요 (연휴는 시작~끝으로 한 번에)', '병원 휴진일(12/25, 1/1·1/2, 2/7~2/9 등)은 빠진 날로 세지 않고 캘린더에 휴진으로 표시해요', '국내권: 일별 그래프에 "전화·플친 아직" 표시 · "상담받고가심"도 예약으로 셈', '국내권: 명부 파일에 새 유입 경로(성예사·구글 등)가 생기면 자동으로 추가하고, 문의가 없는 경로는 안 보여줘요', '국내권: 명부나 전화·플친 중 하나를 못 읽어도 이미 들어간 숫자는 지우지 않고, 있는 파일 숫자만이라도 넣어요', '국내권: 이름 칸의 "xxx"(그날 문의 없음)는 문의로 세지 않아요', '새 버전·새 데이터는 팝업 없이 자동으로 적용돼요 (화면을 안 만지고 있을 때)', '경고(!)·오류 표시 정리: 애매한 건 미정(부위미상·기타경로)으로 넣고, 저장 안 한 파일은 접힌 "처리 내역"에만 남겨요', '국내권: 명부나 전화·플친 중 하나만 저장돼도 그날 숫자를 먼저 보여줘요 (다른 파일이 저장되면 자동으로 다시 계산)', '일본어권 통계 시작: 일본어권 DB 폴더를 연결하면 매일 자동 반영 (엑셀 올리기도 가능)', '국내권: 명부·전화플친 원본 DB 연결 → 주간 통합 파일이 나오기 전 이번 주 숫자도 매일 반영', '어디서·어떤 부위가 많았는지 순위와 전략 (대시보드)'];
+  const WHATS_NEW = ['국내권: 전화·플친 DB의 오타(전회·플치 등)·꼬리표(전화3(2명))도 세고, 새 유입 경로는 자동 추가 · 규칙이 바뀌면 국내 파일을 한 번 자동으로 다시 읽어요', '국내권: 제목 줄 없이 2행부터 시작하는 새 시트(성예사·구글)도 첫 줄부터 읽어요', '설정 화면에서 병원 휴진일을 바로 추가·삭제할 수 있어요 (연휴는 시작~끝으로 한 번에)', '병원 휴진일(12/25, 1/1·1/2, 2/7~2/9 등)은 빠진 날로 세지 않고 캘린더에 휴진으로 표시해요', '국내권: 일별 그래프에 "전화·플친 아직" 표시 · "상담받고가심"도 예약으로 셈', '국내권: 명부 파일에 새 유입 경로(성예사·구글 등)가 생기면 자동으로 추가하고, 문의가 없는 경로는 안 보여줘요', '국내권: 명부나 전화·플친 중 하나를 못 읽어도 이미 들어간 숫자는 지우지 않고, 있는 파일 숫자만이라도 넣어요', '국내권: 이름 칸의 "xxx"(그날 문의 없음)는 문의로 세지 않아요', '새 버전·새 데이터는 팝업 없이 자동으로 적용돼요 (화면을 안 만지고 있을 때)', '경고(!)·오류 표시 정리: 애매한 건 미정(부위미상·기타경로)으로 넣고, 저장 안 한 파일은 접힌 "처리 내역"에만 남겨요', '국내권: 명부나 전화·플친 중 하나만 저장돼도 그날 숫자를 먼저 보여줘요 (다른 파일이 저장되면 자동으로 다시 계산)', '일본어권 통계 시작: 일본어권 DB 폴더를 연결하면 매일 자동 반영 (엑셀 올리기도 가능)', '국내권: 명부·전화플친 원본 DB 연결 → 주간 통합 파일이 나오기 전 이번 주 숫자도 매일 반영', '어디서·어떤 부위가 많았는지 순위와 전략 (대시보드)'];
   const $ = s => document.querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const todayStr = () => IW.fmtDate(new Date());
@@ -3858,6 +3866,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function syncOn() { return localGet('autosync') !== '0'; }
   // 폴더 안의 다른 엑셀(수술 DB·자동 복구본·날짜 없는 파일 등)과 잠깐 읽기 실패는 조용히 넘어감
   const QUIET_ERR = /문의 DB 형식이 아니에요|수술 DB 파일이에요|자동 복구본|파일 이름에서 날짜를 못 찾았어요|저장할 날짜가 없어요|읽지 못했어요|NAS에서|다음 확인 때 다시 시도/;
+  const KR_RULES = '2612011700';   // 국내 원본 읽는 규칙 버전 (바꾸면 국내 파일을 한 번 자동으로 다시 읽음)
   async function autoSyncOnce(opts = {}) {
     if ((!syncOn() && !opts.force) || S.sync.running) return;
     if (S.source === 'cloud' || ENV.sandboxed || !IWStore.fsSupported() || IWStore.memoryOnly) return;
@@ -3866,6 +3875,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     if (IWStore.pending) { S.sync.needPerm = ['저장 폴더']; renderPill(); render(); return; }   // 다른 곳에 저장되지 않게
     S.sync.running = true; S.sync.needPerm = []; S.walkErrors = []; S._scanAt = Date.now(); S.srcStat = S.srcStat || {};
     const seen = seenGet(), found = [], retry = [];
+    // 국내 원본 읽는 규칙이 바뀐 새 버전이면 국내 파일은 한 번 다시 읽음 (새 유입 경로·고친 규칙이 지난 날짜에도 반영되게)
+    let krRulesNew = false; try { krRulesNew = (await IWStore.getKV('krRules')) !== KR_RULES; } catch (e) { }
     const geoMig = localStorage.getItem('iw_geo_mig') !== '1', ctKnown = ctGet();
     let unchanged = 0;
     try {
@@ -3885,7 +3896,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
           const det = IW.detectDate(it.path);
           const ex = det.date ? S.records[`${det.date}|${r}`] : null;
           // 한 번만: 국가 분석·중복 검사 전에 저장된 영어권 날짜는 파일이 그대로여도 다시 읽어서 국가 정보와 연락처 지문을 채움
-          const again = geoMig && r === 'en' && /\.xls[xm]?$/i.test(it.path) && det.date && (!ex || !ex.geo || !ctKnown[det.date]);
+          const again = (geoMig && r === 'en' && /\.xls[xm]?$/i.test(it.path) && det.date && (!ex || !ex.geo || !ctKnown[det.date])) || (krRulesNew && /^kr/.test(sk));
           if (!opts.all && !again && seen[it.path] === sig) { unchanged++; continue; }
           if (!opts.all && !again && ex && ex.source && ex.source.lastModified === f.lastModified && ex.source.size === f.size) { seen[it.path] = sig; unchanged++; continue; }
           if (r === 'jp' && !det.date) { seen[it.path] = sig; continue; }
@@ -3935,6 +3946,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
         if (opts.report) progressClose();
       }
       seenSet(seen);
+      if (krRulesNew && srcs.some(([k]) => /^kr/.test(k)) && !S.walkErrors.length && !S.sync.needPerm.length) { try { await IWStore.setKV('krRules', KR_RULES); } catch (e) { } }
       if (geoMig && srcs.some(([r]) => r === 'en') && !S.walkErrors.length && !S.sync.needPerm.length) { try { localStorage.setItem('iw_geo_mig', '1'); } catch (e) { } }
       S.sync.last = new Date().toISOString();
       S.sync.issues = issues.concat(S._futureIssues || []); S._futureIssues = [];
@@ -4162,7 +4174,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     });
     const ju = $('#jpUpload'); if (ju) { ju.onclick = () => $('#jpFileInput').click(); $('#jpFileInput').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; addFiles(fs.map(f => ({ file: f, path: f.name })), { region: 'jp' }); }; }
     $('#autoSync').onchange = e => { localSet('autosync', e.target.checked ? '1' : '0'); renderPill(); if (e.target.checked) autoSyncOnce(); };
-    $('#syncNow').onclick = () => { autoSyncOnce({ force: true, report: true }); };
+    $('#syncNow').onclick = () => { autoSyncOnce({ force: true, report: true, all: !!S.rescanAll }); };   // '전부 다시 분석'에 체크돼 있으면 연결된 폴더 파일도 바뀌지 않았어도 다시 읽음
     { const rf = $('#krRefit'); if (rf) rf.onclick = async () => { S.krForceFresh = true; try { await autoSyncOnce({ force: true, report: true, all: true }); } finally { S.krForceFresh = false; } }; }
     bindSurgery();
     document.querySelectorAll('[data-scan]').forEach(b => b.onclick = async () => {
