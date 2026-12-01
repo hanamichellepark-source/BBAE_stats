@@ -912,6 +912,22 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     return cells;
   }
   const DATE_ASK = /상담\s*(날짜|일자|일정)\s*문의/;
+  const NOT_CH = /^(인쇄|합계|총|통계|요약|메모|비고|참고|날짜|이름|연락처|sheet|시트|휴무|휴진|공휴일|없음|[x×ⅹ\-–—.]+$)/i;
+  function chHeader(XLSX, r) {
+    const a = clean(r[0]); if (!a || a.length > 14 || isReal(r[1]) || isReal(r[2]) || NOT_CH.test(a)) return null;
+    if (cellYmd(XLSX, r[0]) || /^\d/.test(a)) return null;
+    return a;
+  }
+  // 명부 파일의 채널 시트: 원래 세 개 + 같은 모양(A열 날짜·C열 연락처)으로 새로 생긴 시트(성예사·구글 등)는 자동으로 채널이 됨
+  function platformSheets(XLSX, wb) {
+    return wb.SheetNames.filter(sn => {
+      const n = sn.trim(); if (norm(n).startsWith('인쇄') || NOT_CH.test(n)) return false;
+      if (PLATFORM_SHEETS.includes(n)) return true;
+      const rows = rawRows(XLSX, wb.Sheets[sn], 4); let dates = 0, phones = 0;
+      for (const r of rows.slice(0, 400)) { if (cellYmd(XLSX, r[0])) dates++; if (/0\d{1,2}[-\s.]?\d{3,4}[-\s.]?\d{4}/.test(clean(r[2]))) phones++; }
+      return dates >= 1 && phones >= 1;
+    });
+  }
   function isPlatformWorkbook(wb) {
     return wb.SheetNames.filter(n => PLATFORM_SHEETS.includes(n.trim())).length >= 2;
   }
@@ -926,24 +942,29 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const push = (date, q) => { (days[date] = days[date] || []).push(q); if (!first || date < first) first = date; if (!last || date > last) last = date; };
     if (isPlatformWorkbook(wb)) {
       kind = 'platform';
-      for (const sn of wb.SheetNames) {
-        if (!PLATFORM_SHEETS.includes(sn.trim())) continue;   // '인쇄' 등은 다른 시트의 복사라서 제외
+      const newCh = [];
+      for (const sn of platformSheets(XLSX, wb)) {   // '인쇄'는 다른 시트의 복사라서 제외
         const rows = rawRows(XLSX, wb.Sheets[sn], 10);
-        const ch = normChannel(sn.trim(), settings);
+        const h0 = rows[0] && chHeader(XLSX, rows[0]);
+        const sheetCh = normChannel(h0 || sn.trim(), settings);
+        if (!PLATFORM_SHEETS.includes(sn.trim())) newCh.push(sheetCh);
+        const heads = [];   // 시트 안에 채널 제목 줄(예: '성예사', '구글')이 있으면 그 아래는 그 채널
         const marks = [];
         const stops = [];   // A열에 날짜가 아닌 글이 있으면 그 아래는 앞 날짜로 세지 않음 (다른 날에 잘못 더하지 않게)
-        rows.forEach((r, i) => { if (i < 1) return; const c = cellYmd(XLSX, r[0]); if (c && validDate(c.y || 2000, c.m, c.d) && !(c.m === 2 && c.d === 29 && !c.y)) marks.push(Object.assign(c, { i })); else if (clean(r[0]) && i > 1) { stops.push(i); warnings.push(`${sn} ${i + 1}행: A열 "${clean(r[0]).slice(0, 12)}"를 날짜로 못 읽음 → 그 아래 줄은 안 셈 (날짜를 "11월 14일"처럼 적어주세요)`); } });
+        rows.forEach((r, i) => { if (i < 1) return; const c = cellYmd(XLSX, r[0]); const hd = !c && chHeader(XLSX, r); if (hd) { heads.push({ i, ch: normChannel(hd, settings) }); stops.push(i); if (!newCh.includes(heads[heads.length - 1].ch)) newCh.push(heads[heads.length - 1].ch); return; } if (c && validDate(c.y || 2000, c.m, c.d) && !(c.m === 2 && c.d === 29 && !c.y)) marks.push(Object.assign(c, { i })); else if (clean(r[0]) && i > 1) { stops.push(i); warnings.push(`${sn} ${i + 1}행: A열 "${clean(r[0]).slice(0, 12)}"를 날짜로 못 읽음 → 그 아래 줄은 안 셈 (날짜를 "11월 14일"처럼 적어주세요)`); } });
         fillYears(marks, today);
         marks.forEach((x, k) => { if (k && ymd(x.y, x.m, x.d) < ymd(marks[k - 1].y, marks[k - 1].m, marks[k - 1].d)) warnings.push(`${sn} ${x.i + 1}행: 날짜가 위 줄보다 앞서요 (${x.m}/${x.d}) — 순서를 확인해주세요`); });
         for (let k = 0; k < marks.length; k++) {
           const date = ymd(marks[k].y, marks[k].m, marks[k].d), nx = k + 1 < marks.length ? marks[k + 1].i : rows.length, st = stops.find(i => i > marks[k].i && i < nx), end = st !== undefined ? st : nx;
           if (date > today) { warnings.push(`${sn}: ${date}는 오늘보다 뒤라서 제외`); continue; }
+          let hh = null; for (const h of heads) if (h.i < marks[k].i) hh = h;
+          const ch = hh ? hh.ch : sheetCh;
           for (let i = marks[k].i; i < end; i++) {
             const r = rows[i]; if (!isReal(r[1]) && !isReal(r[2])) continue;
             const notes = [3, 4, 5, 6, 7, 8].map(c => clean(r[c])).filter(Boolean);
             const all = notes.join(' | ');
             // 예약: 마지막으로 '예약+'/'취소'가 나온 메모 기준
-            let resv = false; for (const n of notes) { if (/예약\s*(\+|o\b|O\b|완료)/.test(n)) resv = true; if (/취소/.test(n)) resv = false; }
+            let resv = false; for (const n of notes) { if (/예약\s*(\+|o\b|O\b|완료)/.test(n) || /상담\s*받고\s*가(심|셨)/.test(n)) resv = true; if (/취소/.test(n)) resv = false; }   // '상담받고가심'(바로 내원 상담)도 예약으로 셈
             const ci = notes.findIndex(n => /비용\s*안내(?!\s*x)/i.test(n)), costNote = ci >= 0 ? notes[ci] : null;
             // "팔+복부"와 "비용안내+"가 옆 칸으로 나뉘어 적힌 경우: 앞 칸까지 이어서 부위를 읽음
             let cells = costNote ? partCells(costNote, settings) : [];
@@ -952,6 +973,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
           }
         }
       }
+      if (newCh.length) warnings.push(`새 유입 경로 자동 추가: ${[...new Set(newCh)].join(', ')}`);
       // 인쇄 시트(그날 출력용, 최근 며칠치만 있음)로 대조: 같은 날·같은 채널 건수가 각 시트와 같은지
       const pn = wb.SheetNames.find(n => norm(n).startsWith('인쇄'));
       if (pn) {
@@ -959,7 +981,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
         const pc = {};
         rows.forEach((r, i) => {
           const a = clean(r[0]);
-          if (PLATFORM_SHEETS.includes(a)) { ch = normChannel(a, settings); cur = null; return; }
+          if (PLATFORM_SHEETS.includes(a) || chHeader(XLSX, r)) { ch = normChannel(a, settings); cur = null; return; }
           const c = cellYmd(XLSX, r[0]);
           if (c && validDate(c.y || 2000, c.m, c.d)) { cur = Object.assign(c, { i }); marks.push(cur); }
           if (ch && cur && (isReal(r[1]) || isReal(r[2]))) (cur.cnt = cur.cnt || {})[ch] = (cur.cnt[ch] || 0) + 1;
@@ -1935,10 +1957,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 (function () {
   'use strict';
   const { REGIONS } = IW;
-  const APP_VERSION = '2611301300';
+  const APP_VERSION = '2612011330';
   const LOGO_SVG = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\"> <defs> <linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#D8323F\"/><stop offset=\".55\" stop-color=\"#BE1E2D\"/><stop offset=\"1\" stop-color=\"#8E1622\"/></linearGradient> <linearGradient id=\"area\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".34\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0\"/></linearGradient> <radialGradient id=\"sheen\" cx=\".25\" cy=\"0\" r=\".9\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".22\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0\"/></radialGradient> <radialGradient id=\"glow\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".55\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0\"/></radialGradient> <linearGradient id=\"fx\" x1=\"0\" x2=\"1\"><stop offset=\".55\" stop-color=\"#fff\"/><stop offset=\".83\" stop-color=\"#000\"/></linearGradient><mask id=\"fade\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"512\" height=\"512\"><rect width=\"512\" height=\"512\" fill=\"url(#fx)\"/></mask> <clipPath id=\"c\"><rect width=\"512\" height=\"512\" rx=\"112\"/></clipPath> </defs> <g clip-path=\"url(#c)\"> <rect width=\"512\" height=\"512\" fill=\"url(#bg)\"/> <rect width=\"512\" height=\"512\" fill=\"url(#sheen)\"/> <g stroke=\"#fff\" stroke-opacity=\".09\" stroke-width=\"2\"><line x1=\"0\" y1=\"176\" x2=\"512\" y2=\"176\"/><line x1=\"0\" y1=\"272\" x2=\"512\" y2=\"272\"/><line x1=\"0\" y1=\"368\" x2=\"512\" y2=\"368\"/></g> <path d=\"M-20,368 C60,368 94,262 170,262 S276,378 342,330 S408,178 422,128 L422,532 L-20,532 Z\" fill=\"url(#area)\" mask=\"url(#fade)\"/> <path d=\"M-20,368 C60,368 94,262 170,262 S276,378 342,330 S408,178 422,128\" fill=\"none\" stroke=\"#fff\" stroke-width=\"34\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/> <circle cx=\"422\" cy=\"128\" r=\"64\" fill=\"url(#glow)\"/> <circle cx=\"422\" cy=\"128\" r=\"28\" fill=\"#fff\"/> <circle cx=\"422\" cy=\"128\" r=\"11\" fill=\"#BE1E2D\"/> </g></svg>";
   // 앱이 새 버전으로 바뀌면 전체 화면으로 보여줄 변경 내용 (버전마다 고쳐 쓰기)
-  const WHATS_NEW = ['국내권: 명부나 전화·플친 중 하나를 못 읽어도 이미 들어간 숫자는 지우지 않고, 있는 파일 숫자만이라도 넣어요', '국내권: 이름 칸의 "xxx"(그날 문의 없음)는 문의로 세지 않아요', '새 버전·새 데이터는 팝업 없이 자동으로 적용돼요 (화면을 안 만지고 있을 때)', '경고(!)·오류 표시 정리: 애매한 건 미정(부위미상·기타경로)으로 넣고, 저장 안 한 파일은 접힌 "처리 내역"에만 남겨요', '국내권: 명부나 전화·플친 중 하나만 저장돼도 그날 숫자를 먼저 보여줘요 (다른 파일이 저장되면 자동으로 다시 계산)', '일본어권 통계 시작: 일본어권 DB 폴더를 연결하면 매일 자동 반영 (엑셀 올리기도 가능)', '국내권: 명부·전화플친 원본 DB 연결 → 주간 통합 파일이 나오기 전 이번 주 숫자도 매일 반영', '어디서·어떤 부위가 많았는지 순위와 전략 (대시보드)'];
+  const WHATS_NEW = ['설정 화면에서 병원 휴진일을 바로 추가·삭제할 수 있어요 (연휴는 시작~끝으로 한 번에)', '병원 휴진일(12/25, 1/1·1/2, 2/7~2/9 등)은 빠진 날로 세지 않고 캘린더에 휴진으로 표시해요', '국내권: 일별 그래프에 "전화·플친 아직" 표시 · "상담받고가심"도 예약으로 셈', '국내권: 명부 파일에 새 유입 경로(성예사·구글 등)가 생기면 자동으로 추가하고, 문의가 없는 경로는 안 보여줘요', '국내권: 명부나 전화·플친 중 하나를 못 읽어도 이미 들어간 숫자는 지우지 않고, 있는 파일 숫자만이라도 넣어요', '국내권: 이름 칸의 "xxx"(그날 문의 없음)는 문의로 세지 않아요', '새 버전·새 데이터는 팝업 없이 자동으로 적용돼요 (화면을 안 만지고 있을 때)', '경고(!)·오류 표시 정리: 애매한 건 미정(부위미상·기타경로)으로 넣고, 저장 안 한 파일은 접힌 "처리 내역"에만 남겨요', '국내권: 명부나 전화·플친 중 하나만 저장돼도 그날 숫자를 먼저 보여줘요 (다른 파일이 저장되면 자동으로 다시 계산)', '일본어권 통계 시작: 일본어권 DB 폴더를 연결하면 매일 자동 반영 (엑셀 올리기도 가능)', '국내권: 명부·전화플친 원본 DB 연결 → 주간 통합 파일이 나오기 전 이번 주 숫자도 매일 반영', '어디서·어떤 부위가 많았는지 순위와 전략 (대시보드)'];
   const $ = s => document.querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const todayStr = () => IW.fmtDate(new Date());
@@ -2418,7 +2440,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function regionLabel(r) { return r === 'all' ? '전체 권역' : REGIONS[r].label; }
   function periodName(t) { return t === 'week' ? '주' : t === 'month' ? '달' : '해'; }
   // 쉬는 날: 국내·영어권은 일요일, 일본어권은 토·일 (직원 휴무). 쉬는 날에 문의가 적혀 있으면 그대로 저장·집계함
-  const offDay = (d, region) => { const w = IW.dow(d); return w === 0 || (region === 'jp' && w === 6); };
+  // 병원 휴진일 (공휴일이라고 다 쉬지 않음 → 실제로 쉬는 날만): 수술 리포트 '기준 수정'의 휴진일 목록과 같이 씀
+  const CLOSED_ADD = ['2026-12-25', '2027-01-01', '2027-01-02', '2027-02-07', '2027-02-08', '2027-02-09'];
+  const isClosed = d => ((S.surgCal || SURG_CAL_DEFAULT).closed || []).includes(d);
+  const offDay = (d, region) => { const w = IW.dow(d); return w === 0 || isClosed(d) || (region === 'jp' && w === 6); };
   function workdays(start, end, region) { // 쉬는 날 제외, 오늘까지
     let n = 0, d = start; const lim = end < todayStr() ? end : todayStr();
     while (d <= lim) { if (!offDay(d, region || S.region)) n++; d = IW.addDays(d, 1); }
@@ -2639,7 +2664,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       ins = buildInsights(cur, prev, cmp, p, ser, weak);
     }
 
-    const chList = Object.keys(cur.channels).length ? sorted(cur.channels) : [];
+    const chList = sorted(cur.channels).filter(x => x[1] > 0);   // 이 기간에 문의가 없는 유입 경로는 안 보여줌 (새 경로는 들어오는 대로 생김)
     const maxCh = Math.max(1, ...Object.values(cur.channels));
     const partOrder = st.categories.concat(['부위미상']).filter(c => (cur.parts[c] || 0) > 0 || st.categories.includes(c));
     const maxPt = Math.max(1, ...Object.values(cur.parts));
@@ -2690,12 +2715,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       let d = p.start; while (d <= p.end) { const w = IW.dow(d); if (!offDay(d, S.region) || d in cur.byDate) { const has = d in cur.byDate, r = S.region === 'all' ? null : S.records[`${d}|${S.region}`];
         const segs = S.region === 'all' && has ? Object.keys(REGIONS).map(rg => { const rr = S.records[`${d}|${rg}`]; return { v: rr && !(rr.empty && !rr.savedAsZero) ? rr.total : 0, color: `var(--${rg})` }; }) : null;
         dItems.push({ x: p.type === 'week' ? [DOW[w], String(+d.slice(8))] : String(+d.slice(8)), v: has ? cur.byDate[d] : null, hi: d === todayStr(), segs,
-          tip: tipA(`${+d.slice(5, 7)}/${+d.slice(8)} (${DOW[w]})`, [has ? `문의 ${cur.byDate[d]}건` : d > todayStr() ? '아직 지나지 않은 날' : '미입력 (공휴일이면 정상)', r && r.hasResv && uses.resv ? `예약 ${r.resv}건` : '', r && r.hasNotes && uses.cost ? `비용 문의 ${r.cost}건` : '']) }); }
+          tip: tipA(`${+d.slice(5, 7)}/${+d.slice(8)} (${DOW[w]})`, [has ? `문의 ${cur.byDate[d]}건` : d > todayStr() ? '아직 지나지 않은 날' : '미입력', r && r.hasResv && uses.resv ? `예약 ${r.resv}건` : '', r && r.hasNotes && uses.cost ? `비용 문의 ${r.cost}건` : '', (k => k && k.partialKr ? `국내: ${k.partialKr === 'call' ? '전화·플친' : '명부'} 아직 — 저장되면 채워져요` : '')(S.records[`${d}|kr`])]) }); }
         d = IW.addDays(d, 1); }
     }
     const dailyCard = `<div class="card"><h3>${p.type === 'year' ? '월별' : '일별'} 문의 <small>${esc(p.label)}</small></h3>
       ${S.region === 'all' ? regionLegend() : ''}${chartBox('daily', (W, H) => colChart(W, H, { items: dItems, twoLine: p.type === 'week', label: '일별 문의' }), 210)}
-      <div class="muted small">${p.type === 'year' ? '' : '일요일(휴진)은 빼고 그려요 · '}빈 점선 칸은 아직 입력이 없는 날</div>
+      <div class="muted small">${p.type === 'year' ? '' : '일요일·휴진일은 빼고 그려요 · '}빈 점선 칸은 아직 입력이 없는 날</div>
       ${tableView([p.type === 'year' ? '월' : '날짜', '문의'], dItems.map(i => [Array.isArray(i.x) ? i.x.join(' ') : i.x, i.v == null ? '없음' : i.v]))}</div>`;
     // ⑤ 요일 패턴
     const wdEnd = p.end < todayStr() ? p.end : todayStr();
@@ -2812,7 +2837,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const d = countDays(recs);
     if (wd === 0) return '아직 지나간 영업일이 없어요';
     if (d >= wd) return '<span class="up">빠진 날 없음</span>';
-    return `<span class="down">${wd - d}일 미입력</span> <span class="muted small">(공휴일 포함 계산)</span>`;
+    return `<span class="down">${wd - d}일 미입력</span> <span class="muted small">(${S.region === 'jp' ? '토·일·휴진일' : '일요일·휴진일'} 빼고)</span>`;
   }
   function oneClickBtn() {
     if (S.source === 'local' && IWCloud.enabled() && IWCloud.signedIn() && !S._noNotice) return oneClickBtn0() + `<button class="btn" id="noticeTop" title="다른 사람들 앱에 전체 화면 알림">알림 보내기</button>`;
@@ -3152,7 +3177,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   /* ---------- 수술 리포트 기준 (홍보팀장님 리포트와 같은 규칙, 화면에서 수정 가능) ---------- */
   const SURG_CAL_DEFAULT = {
     // 병원 휴진일: 홍보팀 9·10월 리포트에 적힌 날짜 + 7/17(금, 수술 0건 · 팀장님 요일별 평균이 이 날을 빼고 계산됨 → 확인 필요)
-    closed: ['2026-07-17', '2026-08-15', '2026-09-25', '2026-09-26', '2026-09-28', '2026-10-03', '2026-10-10'],
+    closed: ['2026-07-17', '2026-08-15', '2026-09-25', '2026-09-26', '2026-09-28', '2026-10-03', '2026-10-10', '2026-12-25', '2027-01-01', '2027-01-02', '2027-02-07', '2027-02-08', '2027-02-09'],
     off: { '윤원': 4, '나원': 3 },   // 원장 정기 휴무 요일 (0=일 … 4=목, 3=수)
     work: ['2026-09-23 나원', '2026-09-24 윤원', '2026-09-30 나원', '2026-10-01 윤원'],   // 휴무 요일인데 근무한 날
     savedAt: null
@@ -3182,9 +3207,11 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     if (IWCloud.enabled() && IWCloud.signedIn()) {
       try { const d = await IWCloud.req('GET', '/config/surgcal'); if (d && d.fields && d.fields.json) { const c = JSON.parse(d.fields.json.stringValue); if (c && (!S.surgCal || (c.savedAt || '') > (S.surgCal.savedAt || ''))) { S.surgCal = c; await IWStore.setKV('surgCal', c); } } } catch (e) { }
     }
+    // 12/1에 받은 휴진일(12/25, 1/1·1/2, 2/7~2/9)을 이미 저장된 목록에도 한 번 더해줌 (나중에 '기준 수정'에서 빼면 그대로 빠짐)
+    if (S.surgCal && !S.surgCal.closedV2) { S.surgCal.closed = [...new Set((S.surgCal.closed || []).concat(CLOSED_ADD))].sort(); S.surgCal.closedV2 = true; }
   }
   async function surgCalSave(c) {
-    c.savedAt = new Date().toISOString(); S.surgCal = c; await IWStore.setKV('surgCal', c);
+    c.savedAt = new Date().toISOString(); c.closedV2 = true; S.surgCal = c; await IWStore.setKV('surgCal', c);
     if (IWCloud.enabled() && IWCloud.signedIn()) {
       await IWCloud.req('PATCH', '/config/surgcal', { fields: { json: { stringValue: JSON.stringify(c) }, updatedAt: { timestampValue: c.savedAt } } });
       try { S.dataVersion = await IWCloud.bumpMeta('수술 리포트 기준(휴진일·원장 휴무) 수정'); } catch (e) { }
@@ -3427,7 +3454,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     el.innerHTML = `<div class="ud-card" style="text-align:left;max-width:520px">
       <h2 style="text-align:left">수술 리포트 기준</h2>
       <div class="small muted" style="margin-bottom:10px">모든 PC·폰에 같이 적용돼요.</div>
-      <label class="small"><b>병원 휴진일</b> (한 줄에 하나, 예: 2026-12-25)</label>
+      <label class="small"><b>병원 휴진일</b> (한 줄에 하나, 예: 2026-12-25) · 설정 화면의 '병원 휴진일'과 같은 목록이에요</label>
       <textarea id="scClosed" rows="6" style="width:100%;margin:4px 0 12px;font:inherit">${esc(c.closed.slice().sort().join('\n'))}</textarea>
       <div class="small"><b>원장 정기 휴무 요일</b></div>
       ${docs.map(d => `<div class="row" style="margin:4px 0"><span style="min-width:60px">${esc(d)}</span><select data-off="${esc(d)}"><option value="">없음 (주 6일)</option>${[1, 2, 3, 4, 5, 6].map(i => `<option value="${i}" ${String(c.off[d]) === String(i) ? 'selected' : ''}>${WD[i]}요일</option>`).join('')}</select></div>`).join('')}
@@ -4002,12 +4029,13 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const late = k.platform.missing ? 'platform' : k.call.missing ? 'call' : (k.platform.last || '') < (k.call.last || '') ? 'platform' : (k.call.last || '') < (k.platform.last || '') ? 'call' : null;
     const nm = { platform: '플랫폼 명부', call: '전화·플친 DB' };
     const tag = kk => kk.missing ? ' (아직 못 찾음)' : kk.cached ? ' (지난번에 읽은 내용)' : '';
+    const staleDay = !compact && ['platform', 'call'].some(kk => k[kk].cached && k[kk].cachedSince && Date.now() - k[kk].cachedSince > 864e5);
     const line = `국내 원본: 명부 <b>${md(k.platform.last)}</b>까지${tag(k.platform)} · 전화·플친 <b>${md(k.call.last)}</b>까지${tag(k.call)} 읽힘 → <b>${md(k.upto)}</b>까지 반영${full < k.upto ? ` <span style="color:var(--warn)">(${md(IW.addDays(full, 1))}${IW.addDays(full, 1) < k.upto ? '~' + md(k.upto) : ''}은 ${late === 'call' ? '전화·플친' : '명부'} 아직 — 저장되면 자동으로 채워져요)</span>` : ''}`;
     const pr = k.print, prHtml = pr && pr.dates.length ? `<div class="small" style="margin-top:3px">인쇄 시트 대조 (${pr.dates.map(md).join('·')}): ${pr.diffs.length ? `<b style="color:var(--warn)">다름</b> ${pr.diffs.map(esc).join(' · ')} <span class="muted">— 숫자는 각 채널 시트 기준</span>` : '<span style="color:var(--ok)">일치 ✓</span>'}</div>` : '';
     if (compact && !lag) return '';
     const why = late && k[late].missing ? `<b>${nm[late]}</b> 파일을 아직 못 찾아서 다른 파일 숫자만 먼저 들어가 있어요 — 같은 폴더에 있는지 확인해주세요` : late ? `<b>${nm[late]}</b>에 ${md(IW.addDays(k[late].last, 1))}부터 읽힌 줄이 없어서, 그 뒤 날짜는 다른 파일 숫자만 먼저 들어가 있어요. 파일 수정 시각: ${tm(k[late].mod)}` : '';
     const w = late ? k[late].warn : [];
-    return `<div class="small muted" style="margin:${compact ? '0 0 14px' : '2px 0 6px 78px'}">${line}${lag && why ? `<br>${why}` : ''}${lag && w.length ? `<div class="small" style="margin-top:4px">읽다가 걸린 줄: ${w.map(esc).join(' · ')}</div>` : ''}<span class="muted small"> · 확인 ${tm(k.at)}</span>${compact ? '' : prHtml}</div>`;
+    return `<div class="small muted" style="margin:${compact ? '0 0 14px' : '2px 0 6px 78px'}">${line}${lag && why ? `<br>${why}` : ''}${lag && w.length ? `<div class="small" style="margin-top:4px">읽다가 걸린 줄: ${w.map(esc).join(' · ')}</div>` : ''}<span class="muted small"> · 확인 ${tm(k.at)}</span>${compact ? '' : prHtml}${staleDay ? `<div style="margin-top:6px"><button class="btn sm" id="krRefit">파일 내용으로 다시 맞추기</button> <span class="muted">엑셀에서 줄을 일부러 지웠으면 눌러주세요 (지금 파일 그대로 다시 계산)</span></div>` : ''}</div>`;
   }
   // 연결 원본마다 마지막으로 읽은 결과 (화면에 보여서 멈춘 곳을 바로 알 수 있게)
   function srcStat(sk, ok, msg) { S.srcStat = S.srcStat || {}; S.srcStat[sk] = { ok, msg, at: S._scanAt || Date.now() }; }
@@ -4135,6 +4163,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const ju = $('#jpUpload'); if (ju) { ju.onclick = () => $('#jpFileInput').click(); $('#jpFileInput').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; addFiles(fs.map(f => ({ file: f, path: f.name })), { region: 'jp' }); }; }
     $('#autoSync').onchange = e => { localSet('autosync', e.target.checked ? '1' : '0'); renderPill(); if (e.target.checked) autoSyncOnce(); };
     $('#syncNow').onclick = () => { autoSyncOnce({ force: true, report: true }); };
+    { const rf = $('#krRefit'); if (rf) rf.onclick = async () => { S.krForceFresh = true; try { await autoSyncOnce({ force: true, report: true, all: true }); } finally { S.krForceFresh = false; } }; }
     bindSurgery();
     document.querySelectorAll('[data-scan]').forEach(b => b.onclick = async () => {
       const r = b.dataset.scan, h = S.srcHandles[r];
@@ -4328,7 +4357,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       if (!P[kind]) { P[kind] = c.p; names[kind] = c.name; fromCache[kind] = true; srcs.push({ path: c.path, name: c.name, lastModified: c.mod, size: 0 }); preNotes.push(`${nm[kind]} 파일을 이번에 못 읽어서, 마지막으로 읽은 내용(${new Date(c.at).toLocaleString('ko-KR')})을 그대로 씀`); continue; }
       const lost = Object.keys(c.p.days).filter(d => d >= W.from && d <= (P[kind].last || '') && c.p.days[d].length && !(P[kind].days[d] || []).length);
       const back = c.p.last && (P[kind].last || '') < c.p.last && c.p.last >= W.from;   // 마지막 날짜가 거꾸로 줄어듦
-      if (back || lost.length >= 3) { P[kind] = c.p; names[kind] = c.name; fromCache[kind] = true; preNotes.push(`${nm[kind]} 파일에서 ${back ? `${c.p.last}까지 있던 줄이 ${P0last(kind)}까지만 보여서` : `${lost.length}일치 줄이 갑자기 안 보여서`}(저장 중이었을 수 있어요) 마지막으로 읽은 내용을 그대로 씀`); }
+      if (S.krForceFresh) continue;   // '파일 내용으로 다시 맞추기'를 눌렀으면 지금 파일 그대로
+      if (back || lost.length >= 3) { if (!c.staleSince) c.staleSince = Date.now(); P[kind] = c.p; names[kind] = c.name; fromCache[kind] = true; preNotes.push(`${nm[kind]} 파일에서 ${back ? `${c.p.last}까지 있던 줄이 ${P0last(kind)}까지만 보여서` : `${lost.length}일치 줄이 갑자기 안 보여서`}(저장 중이었을 수 있어요) 마지막으로 읽은 내용을 그대로 씀`); }
     }
     let missKind = null;
     if (!P.platform || !P.call) {   // 한쪽은 아예 처음부터 없음 → 있는 파일 숫자만이라도 넣고 '아직' 표시
@@ -4351,7 +4381,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     if (missKind) full = IW.addDays(W.from, -1);
     const nmShort = { platform: '명부(강남언니·바비톡·홈페이지)', call: '전화·플친' };
     const lagKind = missKind || ((P.platform.last || '') < (P.call.last || '') ? 'platform' : (P.call.last || '') < (P.platform.last || '') ? 'call' : null);
-    const fi = kind => { const f = srcs.find(o => o.name === names[kind]) || {}; return { last: P[kind].last, name: names[kind], mod: f.lastModified || null, cached: !!fromCache[kind], missing: kind === missKind, warn: P[kind].warnings.filter(w => !/오타로 보임/.test(w)).slice(-4) }; };
+    const fi = kind => { const f = srcs.find(o => o.name === names[kind]) || {}; return { last: P[kind].last, name: names[kind], mod: f.lastModified || null, cached: !!fromCache[kind], cachedSince: fromCache[kind] && cache[kind] ? (cache[kind].staleSince || cache[kind].at) : null, missing: kind === missKind, warn: P[kind].warnings.filter(w => !/오타로 보임/.test(w)).slice(-4) }; };
     S.krStatus = { at: Date.now(), platform: fi('platform'), call: fi('call'), upto, full, weeklyLast: W.weeklyLast, print: P.platform.printCheck || null };
     try { IWStore.setKV('krStatus', S.krStatus); } catch (e) { }
     const recs = [], notes = [], dels = [];
@@ -4499,7 +4529,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     if (!uses.resv) { cur.resvDays = 0; prev.resvDays = 0; }
     if (!uses.cost) { cur.notesDays = 0; prev.notesDays = 0; }
     const baseCh = S.rptRegion === 'all' ? [...new Set(Object.values(st.channels).flat())] : (st.channels[S.rptRegion] || []);
-    const chCols = baseCh.concat(Object.keys(cur.channels).filter(c => !baseCh.includes(c) && cur.channels[c]));
+    const chCols = baseCh.concat(Object.keys(cur.channels).filter(c => !baseCh.includes(c))).filter(c => cur.channels[c] || prev.channels[c]);   // 이번·이전 기간 모두 0인 경로는 빼고, 새 경로는 자동 추가
     const ptCols = st.categories.concat(Object.keys(cur.parts).filter(c => !st.categories.includes(c) && c !== '부위미상'));
     const title = `${p.label} ${S.rptRegion === 'all' ? '' : REGIONS[S.rptRegion].label + ' '}`;
     const hasR = cur.resvDays > 0;
@@ -4587,7 +4617,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       const a = tot / mx;
       const bg = tot ? `background:color-mix(in srgb, var(--accent) ${Math.round(8 + a * 34)}%, var(--card))` : '';
       cells += `<div class="d ${sun ? 'sun' : ''} ${miss ? 'miss' : ''} ${ds === today ? 'today' : ''}" data-day="${ds}" style="${bg}">
-        <span class="n">${d}${sun ? (IW.dow(ds) === 0 ? ' · 휴진' : ' · 휴무') : ''}</span>
+        <span class="n">${d}${sun ? (IW.dow(ds) === 0 || isClosed(ds) ? ' · 휴진' : ' · 휴무') : ''}</span>
         ${list.length ? `<div class="rg">${list.map(r => `<i class="tag ${r.region}">${REGIONS[r.region].label[0]}${r.total}</i>`).join('')}${list.some(r => realWarns(r).length) ? '<i class="tag warn" title="확인할 내용이 있어요 — 날짜를 눌러 보세요">!</i>' : ''}</div><span class="t">${tot}<small>건</small></span>` : (miss ? '<span class="small" style="color:var(--warn);margin-top:auto">미입력</span>' : '')}
       </div>`;
     }
@@ -4596,7 +4626,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       <div class="row"><button class="btn sm" id="cPrev">◀</button><b style="min-width:110px;text-align:center">${y}년 ${m}월</b><button class="btn sm" id="cNext">▶</button></div></div>
     <div class="card"><h3>${y}년 ${m}월 · ${monthTotal}건<span class="right legend"><span><i style="background:var(--accent)"></i>많을수록 진하게</span><span><i style="border:1.5px dashed var(--warn)"></i>미입력</span><span><i style="background:var(--chip)"></i>일요일</span></span></h3>
       <div class="cal">${['월', '화', '수', '목', '금', '토', '일'].map(d => `<div class="h">${d}</div>`).join('')}${cells}</div>
-      <p class="muted small">날짜를 누르면 채널·부위와 원본 파일을 볼 수 있어요. 공휴일은 아직 구분하지 않아서 "미입력"으로 보일 수 있어요.</p></div>`;
+      <p class="muted small">날짜를 누르면 채널·부위와 원본 파일을 볼 수 있어요. 일요일과 병원 휴진일은 "휴진"으로 보여요 (휴진일은 수술 통계의 '기준 수정'에서 바꿀 수 있어요).</p></div>`;
     bindSeg('region', r => { S.region = r; render(); });
     const mv = n => { const d = new Date(y, m - 1 + n, 1); S.calMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; render(); };
     $('#cPrev').onclick = () => mv(-1); $('#cNext').onclick = () => mv(1);
@@ -4658,6 +4688,29 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
 
   /* ======================= 설정 ======================= */
+  /* ---------- 병원 휴진일 (설정에서 추가·삭제) ---------- */
+  const canEditClosed = () => S.source !== 'cloud' && !isViewDevice();
+  function closedCardHtml() {
+    const all = [...new Set(sCal().closed || [])].sort(), from = IW.addDays(todayStr(), -31);
+    const chip = d => `<span class="tag" style="margin:0 6px 6px 0;display:inline-flex;gap:6px;align-items:center">${+d.slice(5, 7)}/${+d.slice(8)}(${DOW[IW.dow(d)]})${d.slice(0, 4) !== todayStr().slice(0, 4) ? ` <span class="muted">${d.slice(2, 4)}년</span>` : ''}${canEditClosed() ? `<button class="btn sm" data-cldel="${d}" title="빼기" style="padding:0 6px;min-height:0;line-height:1.4">✕</button>` : ''}</span>`;
+    const up = all.filter(d => d >= from), past = all.filter(d => d < from);
+    return `<div class="card" id="closedCard" style="margin-bottom:16px"><h3>병원 휴진일</h3>
+      <div class="small muted" style="margin-bottom:8px">일요일은 항상 휴진, 일본어권은 토요일도 휴무예요. 그 밖에 병원이 쉬는 날을 넣으면 캘린더·'빠진 날' 계산·수술 통계에 같이 적용돼요. 휴진일에 데이터가 들어오면 그대로 저장해요.</div>
+      <div>${up.length ? up.map(chip).join('') : '<span class="small muted">앞으로 잡힌 휴진일이 없어요</span>'}</div>
+      ${past.length ? `<details class="small" style="margin-top:4px"><summary class="muted">지난 휴진일 ${past.length}일</summary><div style="margin-top:6px">${past.map(chip).join('')}</div></details>` : ''}
+      ${canEditClosed() ? `<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center"><input type="date" id="clFrom"> <span class="small muted">~</span> <input type="date" id="clTo" title="하루만이면 비워두세요"> <button class="btn sm primary" id="clAdd">휴진일 추가</button><span class="small muted">하루만 쉬면 앞 칸만, 연휴면 시작~끝을 넣어요</span></div>` : '<div class="small muted" style="margin-top:6px">휴진일은 PC에서 바꿀 수 있어요</div>'}
+    </div>`;
+  }
+  function bindClosedCard() {
+    const save = async (list, msg) => { const c = Object.assign({}, sCal(), { closed: [...new Set(list)].sort() }); try { await surgCalSave(c); toast(msg, 3000); } catch (e) { toast('휴진일 저장 실패: ' + e.message, 5000); } render(); };
+    const add = $('#clAdd'); if (add) add.onclick = async () => {
+      const a = $('#clFrom').value, b = $('#clTo').value || a; if (!a) { toast('날짜를 골라주세요', 3000); return; }
+      const [s1, e1] = a <= b ? [a, b] : [b, a]; if (IW.addDays(s1, 60) < e1) { toast('한 번에 60일까지만 넣을 수 있어요', 4000); return; }
+      const days = []; for (let d = s1; d <= e1; d = IW.addDays(d, 1)) days.push(d);
+      await save((sCal().closed || []).concat(days), `휴진일 ${days.length}일 추가했어요`);
+    };
+    document.querySelectorAll('[data-cldel]').forEach(bt => bt.onclick = async () => { const d = bt.dataset.cldel; await save((sCal().closed || []).filter(x => x !== d), `${+d.slice(5, 7)}/${+d.slice(8)} 휴진일을 뺐어요`); });
+  }
   function renderSettings() {
     setAccent('en');
     const st = S.settings;
@@ -4670,6 +4723,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     ];
     $('#main').innerHTML = `
     <div class="topbar"><h1><small>Settings</small>설정</h1></div>
+    ${closedCardHtml()}
     ${IWCloud.enabled() && IWCloud.signedIn() ? `<div class="card" id="noticeCard" style="margin-bottom:16px"><h3>알림</h3><div id="noticeBody" class="small muted">확인 중…</div></div>
     <div class="card" id="pushCard" style="margin-bottom:16px"><h3>잠금 화면 알림</h3><div id="pushBody" class="small muted">확인 중…</div></div>` : ''}
     <div class="grid g2 pconly">
@@ -4713,6 +4767,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       </div>
     </div>
     <div class="row pconly" style="margin-top:16px;justify-content:flex-end"><button class="btn ghost" id="resetSet">기본값으로</button><button class="btn primary" id="saveSet">설정 저장</button></div>`;
+    bindClosedCard();
     $('#conn').onclick = async () => { try { await IWStore.connect(true); await reload(); toast('저장 폴더 연결 완료 (파일 쓰기·읽기 테스트 성공)', 4000); } catch (e) { showFsError(e, null, '저장 폴더 연결 실패'); } };
     const disc = $('#disc'); if (disc) disc.onclick = async () => { if (!(await ask('연결을 해제하면 브라우저 저장으로 돌아가요. 폴더의 파일은 그대로 남아요.'))) return; await IWStore.disconnect(); await reload(); };
     (async () => {
